@@ -15,13 +15,22 @@ from ..state import (
     read_json,
     save_state,
 )
+from .baseline import (
+    baseline_exists,
+    baseline_stale_reason,
+    capture_baseline,
+    load_baseline,
+    move_collision_safe,
+    scan_game_tree,
+    write_baseline,
+)
 from .diagnostics import filesystem_name, free_bytes, running_processes, same_volume
 from .harvest_filter import DEFAULT_FILTER_PATH, HarvestFilter
 from .path_utils import ensure_long_path, is_same_file, normalize_key
 from .restore_engine import RestoreEngine, identity_matches, move_path, remove_file, sha256_file
 from .scanner import GENERATED_MODLIST, scan_profile
 
-PLUGIN_VERSION = "6.3.0"
+PLUGIN_VERSION = "6.4.0"
 SCHEMA_VERSION = 1
 ONE_GIB = 1024 * 1024 * 1024
 
@@ -472,6 +481,9 @@ class DeploymentEngine:
         return True
 
     def _snapshot_dirs(self):
+        baseline = load_baseline(self.state_dir)
+        if baseline is not None:
+            return set(baseline.get("dirs") or [])
         snapshot = self.state_dir / "snapshot.txt"
         if not snapshot.is_file():
             return None
@@ -783,6 +795,127 @@ class DeploymentEngine:
                 })
                 raise
 
+    # ---------- baseline and runtime sweep ----------
+
+    def refresh_baseline(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with InstanceLock(self.state_dir):
+            state = load_state(self.state_dir).get("state", "Clean")
+            if state != "Clean" or (self.state_dir / "manifest.json").is_file():
+                raise RuntimeError("Restore the deployment and remove its manifest before refreshing the clean baseline.")
+            self._process_cache = None
+            procs = self._running()
+            if procs:
+                raise RuntimeError("Running process blocks baseline refresh: " + ", ".join(procs))
+            data = capture_baseline(self.game_root, self.game_executable)
+            write_baseline(self.state_dir, data)
+            return {
+                "state": "Clean",
+                "files": len(data["files"]),
+                "dirs": len(data["dirs"]),
+                "exeFingerprint": data["exeFingerprint"],
+            }
+
+    def sweep_runtime_files(self):
+        """Mode 2: capture untracked runtime files to overwrite and relink them."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with InstanceLock(self.state_dir):
+            state = load_state(self.state_dir).get("state", "Clean")
+            result = {
+                "state": state, "captured": 0, "samefile": [],
+                "conflicts": [], "failures": [], "capturedKeys": [], "skipped": None,
+            }
+            if state not in ("Deployed", "Dirty"):
+                result["skipped"] = "not-deployed"
+                return result
+            self._process_cache = None
+            procs = self._running()
+            if procs:
+                result["skipped"] = "process-running"
+                result["processes"] = procs
+                return result
+            manifest = self.read_manifest()
+            if not isinstance(manifest, dict):
+                result["skipped"] = "manifest-missing"
+                return result
+            baseline = load_baseline(self.state_dir)
+            if baseline is None:
+                result["skipped"] = "baseline-missing"
+                return result
+            stale = baseline_stale_reason(baseline, self.game_root, self.game_executable)
+            if stale:
+                result["skipped"] = "baseline-stale"
+                result["reason"] = stale
+                return result
+
+            untracked, _all_dirs = scan_game_tree(self.game_root, baseline, manifest)
+            if not untracked:
+                return result
+            entries = manifest.setdefault("entries", {})
+            backups = manifest.setdefault("backups", {})
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            conflict_root = self.state_dir / "reports" / f"overwrite-conflicts-{stamp}"
+            changed = False
+            for rel, key in untracked:
+                src = self.game_root / rel
+                dst = self.overwrite_dir / rel
+                result["capturedKeys"].append(key)
+                try:
+                    action = move_collision_safe(src, dst, conflict_root, rel)
+                    if action == "samefile":
+                        item = {
+                            "source": str(dst), "mod": "Overwrite", "preferredPath": rel,
+                            "size": dst.stat().st_size, "mtime_ns": dst.stat().st_mtime_ns,
+                            "priority": len(self.active_mods),
+                            "backup": key if key in backups else None,
+                        }
+                        self._adopt_existing(item, src)
+                        entries[key] = item
+                        result["samefile"].append(key)
+                        changed = True
+                        continue
+                    if action == "conflict":
+                        result["conflicts"].append(key)
+                        changed = True
+                        continue
+                    item = {
+                        "source": str(dst), "mod": "Overwrite", "preferredPath": rel,
+                        "size": dst.stat().st_size, "mtime_ns": dst.stat().st_mtime_ns,
+                        "priority": len(self.active_mods),
+                        "backup": key if key in backups else None,
+                    }
+                    try:
+                        self._place_entry(item)
+                    except Exception:
+                        try:
+                            if not src.exists() and dst.exists():
+                                move_path(dst, src)
+                        except OSError:
+                            pass
+                        raise
+                    entries[key] = item
+                    result["captured"] += 1
+                    changed = True
+                except Exception as exc:
+                    result["failures"].append({"key": key, "error": str(exc)})
+                    changed = True
+            if changed:
+                state_after = "Dirty" if (state == "Dirty" or result["conflicts"] or result["failures"]) else "Deployed"
+                manifest["completedAt"] = now_iso()
+                manifest["state"] = state_after
+                atomic_write_json(self.state_dir / "manifest.json", manifest)
+                manifest_hash = hashlib.sha256(
+                    (self.state_dir / "manifest.json").read_bytes()
+                ).hexdigest()
+                save_state(self.state_dir, {
+                    "state": state_after,
+                    "profile": self.profile_name,
+                    "gameRoot": str(self.game_root),
+                    "manifestHash": manifest_hash,
+                })
+                result["state"] = state_after
+            return result
+
     # ---------- deploy ----------
 
     def _place_entry(self, info: dict) -> dict:
@@ -931,6 +1064,9 @@ class DeploymentEngine:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             state = load_state(self.state_dir).get("state", "Clean")
+            manifest_exists = (self.state_dir / "manifest.json").is_file()
+            baseline_present = baseline_exists(self.state_dir)
+            baseline_missing = manifest_exists and not baseline_present
             if state in ("Interrupted", "Restoring"):
                 raise RuntimeError("Previous operation is incomplete. Run Restore before deploying.")
             if state in ("Deployed", "Dirty"):
@@ -940,6 +1076,11 @@ class DeploymentEngine:
             plan = self._build_plan()
             if plan["blockers"]:
                 raise RuntimeError("Deploy blocked: " + "; ".join(plan["blockers"]))
+
+            baseline_captured = False
+            if not baseline_present and not baseline_missing:
+                write_baseline(self.state_dir, capture_baseline(self.game_root, self.game_executable))
+                baseline_captured = True
 
             backups_dir = self.state_dir / "backups"
             if backups_dir.exists() and any(backups_dir.iterdir()):
@@ -991,6 +1132,8 @@ class DeploymentEngine:
                     "fallback_copies": fallback_copies,
                     "backups": len(plan["backups"]),
                     "generated": len(plan["generated"]),
+                    "baselineCaptured": baseline_captured,
+                    "baselineMissing": baseline_missing,
                 }
             except Exception as e:
                 self._heal_failed_deploy(plan, str(e))

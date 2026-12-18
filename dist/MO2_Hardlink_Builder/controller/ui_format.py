@@ -321,7 +321,7 @@ def _restore_details(
         f"Deployed files to remove: {format_int(len(entries))}",
         f"Vanilla backups to restore: {format_int(len(backups))}",
         f"Generated files to remove: {format_int(len(generated))}",
-        "Harvest behavior: files absent from snapshot.txt are moved to overwrite unless noise, protected, or conflicting.",
+        "Harvest behavior: files absent from clean_baseline.json and manifest.json are moved to overwrite/ with collision safety.",
     ]
     if harvest_filter_path:
         lines.append(f"Harvest filter file: {harvest_filter_path}")
@@ -373,9 +373,9 @@ def build_restore_preview(
         ("Deployed files to remove", format_int(len(entries))),
         ("Vanilla backups to restore", format_int(len(backups))),
         ("Generated files to remove", format_int(len(generated))),
-        ("New runtime files", "Harvested into overwrite/ after snapshot comparison"),
-        ("Skipped and filtered", "Logs, noise patterns, protected vanilla paths, and conflicts are skipped"),
-        ("Identity check", "Files changed inside the game root are left in place and reported"),
+        ("New runtime files", "Moved into overwrite/ after clean_baseline.json + manifest comparison"),
+        ("Skipped and filtered", "Only clean-baseline files are skipped; runtime artifacts are captured"),
+        ("Identity check", "Changed deployed targets are captured to overwrite/ before restore"),
     )
     warnings: List[str] = []
     if state == "Interrupted":
@@ -514,6 +514,9 @@ def build_result_summary(
     overwrite_conflicts = _safe_list(payload.get("overwrite_conflicts"))
     retained_backups = _safe_list(payload.get("retained_backups"))
     harvest_skipped = bool(payload.get("harvest_skipped"))
+    captured_runtime = _safe_list(payload.get("captured_runtime"))
+    sweep_failures = _safe_list(payload.get("sweep_failures"))
+    sweep_skipped = payload.get("sweep_skipped")
     rows = (
         ("Operation", "Restore"),
         ("Result", final_state),
@@ -540,7 +543,12 @@ def build_result_summary(
     if retained_backups:
         warnings.append(f"{format_int(len(retained_backups))} vanilla backup(s) were retained because the target was occupied.")
     if harvest_skipped:
-        warnings.append("Harvest was skipped because the game root no longer matched the deployment snapshot.")
+        reason = "baseline is missing or stale" if sweep_skipped else "cleanup sweep was skipped"
+        warnings.append(f"Runtime cleanup sweep was skipped because the {reason}.")
+    if sweep_failures:
+        warnings.append(f"{format_int(len(sweep_failures))} runtime file(s) could not be moved to overwrite.")
+    if captured_runtime:
+        warnings.append(f"{format_int(len(captured_runtime))} changed deployed target(s) were captured to overwrite/.")
     lines = [
         "Restore Result Details",
         f"State before: {state_before}",

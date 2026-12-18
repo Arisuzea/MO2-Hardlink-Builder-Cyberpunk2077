@@ -20,7 +20,8 @@
 - Opt-in auto-deploy runs in `model/engines/auto_deploy.py` on a background watcher thread with the shared engine lock; it never shows modal dialogs or replaces the last manual operation report.
 - `OperationProgress` owns a native `QProgressDialog` with its cancel button removed, blocks window close and Esc while the worker runs, and polls a read-only progress tracker every 150 ms on the UI thread.
 - `DeployProgressTracker` watches the planned backup files, hardlink targets, generated modlist target, snapshot file, and state file to drive phase names and the determinate `x / y files` count.
-- `RestoreProgressTracker` watches deployed targets disappearing, generated files disappearing, backup targets reappearing, and the final Restore state to switch from removal to harvest.
+- `RestoreProgressTracker` watches deployed targets disappearing, generated files disappearing, backup targets reappearing, and the final Restore state to switch from removal to cleanup.
+- `Refresh Clean Baseline...` runs on the same `OperationWorker` path. Game/tool exit sweeps run on a quiet background worker gated by the running-process check; `snapshot.txt` remains a progress/report artifact, not the sweep source.
 - The progress trackers read only paths and state JSON. No engine module is modified.
 - Results and failures are saved as structured JSON and a formatted text report under `<state>/reports/last-operation.json` and `last-operation.txt`. Popups never show raw dictionaries or JSON.
 

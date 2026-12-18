@@ -78,6 +78,10 @@ class Fixture:
 
         self.active = ["ModA", "ModB", "--- Section_separator"]
         self.settings = {"enforce_archive_load_order": True, "reverse_archive_load_order": True}
+        self._process_patcher = mock.patch(
+            "model.engines.deploy_engine.running_processes", return_value=[]
+        )
+        self._process_patcher.start()
 
     def write(self, path: Path, text: str):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,6 +107,7 @@ class Fixture:
         )
 
     def cleanup(self):
+        self._process_patcher.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
 
@@ -211,7 +216,7 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertFalse((self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json").exists())
         self.assertEqual(result["harvested"], 0)
 
-    def test_identity_mismatch_is_left_in_place_and_reported(self):
+    def test_broken_hardlink_is_captured_to_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         game_rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
@@ -219,30 +224,31 @@ class Phase1EngineTests(unittest.TestCase):
         replacement.write_text("replacement", encoding="utf-8")
         os.replace(replacement, game_rcf)
         result = engine.restore()
-        self.assertTrue(game_rcf.exists())
-        self.assertEqual(game_rcf.read_text(encoding="utf-8"), "replacement")
-        self.assertIn("r6/storages/redscriptconfigframework/1stncbank.json", result["identity_conflicts"])
-        self.assertFalse((self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json").exists())
+        self.assertFalse(game_rcf.exists())
+        captured = self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        self.assertEqual(captured.read_text(encoding="utf-8"), "replacement")
+        self.assertIn("r6/storages/redscriptconfigframework/1stncbank.json", result["captured_runtime"])
 
-    def test_new_runtime_files_and_noise_and_whitelist(self):
+    def test_new_runtime_files_and_noise_and_whitelist_move_to_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         self.f.write_game("r6/storages/RedscriptConfigFramework/New.json", '{"new": 1}')
         self.f.write_game("r6/logs/run.log", "runtime log")
-        self.f.write_game("r6/cache/tweakdb.bin", "whitelisted runtime")
-        # changed content at a known path is removed, not harvested
+        self.f.write_game("r6/cache/tweakdb.bin", "runtime tweakdb")
+        # changed content at a known hardlinked path stays live, then is removed on restore
         game_db = self.f.game / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3"
         game_db.write_text("changed db", encoding="utf-8")
         result = engine.restore()
-        new_over = self.f.overwrite / "r6/storages/RedscriptConfigFramework/New.json"
-        self.assertEqual(new_over.read_text(encoding="utf-8"), '{"new": 1}')
-        self.assertFalse((self.f.game / "r6/storages/RedscriptConfigFramework/New.json").exists())
-        self.assertTrue((self.f.game / "r6/logs/run.log").is_file())
-        self.assertFalse((self.f.overwrite / "r6/logs/run.log").exists())
-        self.assertTrue((self.f.game / "r6/cache/tweakdb.bin").is_file())
-        self.assertGreaterEqual(result["harvested"], 1)
-        self.assertGreaterEqual(result["ignored"], 1)
-        self.assertGreaterEqual(result["whitelisted"], 1)
+        for rel, text in (
+            ("r6/storages/RedscriptConfigFramework/New.json", '{"new": 1}'),
+            ("r6/logs/run.log", "runtime log"),
+            ("r6/cache/tweakdb.bin", "runtime tweakdb"),
+        ):
+            self.assertFalse((self.f.game / rel).exists(), rel)
+            self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text)
+        self.assertGreaterEqual(result["harvested"], 3)
+        self.assertEqual(result["ignored"], 0)
+        self.assertEqual(result["whitelisted"], 0)
         self.assertFalse((self.f.overwrite / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3").exists())
 
     def test_harvest_conflict_keeps_existing_and_writes_recovery(self):
@@ -301,20 +307,20 @@ class Phase1EngineTests(unittest.TestCase):
         self.f.write(self.f.profile / "modlist.txt", "+ModB\n+ModA\n+NewMod\n")
         self.assertEqual(engine.status()["state"], "Dirty")
 
-    def test_snapshot_sanity_guard(self):
+    def test_baseline_sweep_ignores_corrupt_snapshot(self):
         for i in range(25):
             self.f.write_game(f"vanilla/f{i}.txt", f"v{i}")
         engine = self.f.engine()
         engine.deploy()
-        # Replace the snapshot with an unrelated one.
+        # The per-deploy snapshot is no longer the sweep source.
         (self.f.state / "snapshot.txt").write_text(
             "\n".join(f"unrelated/{i}.txt" for i in range(50)) + "\n", encoding="utf-8"
         )
         self.f.write_game("r6/storages/New.json", "new")
         result = engine.restore()
-        self.assertTrue((self.f.game / "r6/storages/New.json").is_file())
-        self.assertFalse((self.f.overwrite / "r6/storages/New.json").exists())
-        self.assertEqual(result["harvested"], 0)
+        self.assertFalse((self.f.game / "r6/storages/New.json").exists())
+        self.assertEqual((self.f.overwrite / "r6/storages/New.json").read_text(encoding="utf-8"), "new")
+        self.assertEqual(result["harvested"], 1)
 
     def test_deploy_failure_self_heals_to_clean(self):
         self.f.write_mod("ModA", "bin/x64/vanilla.dll", "modded")

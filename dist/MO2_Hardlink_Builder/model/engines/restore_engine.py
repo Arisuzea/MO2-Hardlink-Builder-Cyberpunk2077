@@ -1,4 +1,4 @@
-"""Restore engine: remove deployed paths, restore vanilla backups, harvest new files."""
+"""Restore engine: remove deployed paths, restore vanilla backups, sweep to overwrite."""
 
 import hashlib
 import os
@@ -6,6 +6,13 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from .baseline import (
+    baseline_stale_reason,
+    load_baseline,
+    move_collision_safe,
+    prune_empty_dirs,
+    scan_game_tree,
+)
 from .path_utils import ensure_long_path, is_same_file
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -68,15 +75,6 @@ def identity_matches(target: Path, info: dict) -> bool:
         return False
 
 
-def is_whitelisted(rel_lower: str) -> bool:
-    rel = rel_lower.lower()
-    return (
-        rel in ("r6/cache/tweakdb.bin", "r6/cache/tweakdb_ep1.bin")
-        or rel.startswith("archive/pc/content/")
-        or rel.startswith("archive/pc/ep1/")
-    )
-
-
 class RestoreEngine:
     def __init__(self, game_root, overwrite_dir, state_dir, harvest_filter, log_fn=None):
         self.game_root = Path(game_root)
@@ -105,9 +103,15 @@ class RestoreEngine:
             "generated_removed": 0,
             "generated_saved": 0,
             "harvest_skipped": False,
+            "captured_runtime": [],
+            "samefile_skipped": [],
+            "sweep_skipped": None,
+            "baselineStale": None,
+            "sweep_failures": [],
+            "moved_to_overwrite": 0,
         }
         reports_dir = self.state_dir / "reports"
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         recovery_root = reports_dir / f"recovery-{stamp}"
         deploy_parent_dirs = set()
 
@@ -133,7 +137,21 @@ class RestoreEngine:
                 remove_file(target)
                 result["removed"] += 1
             else:
-                result["identity_conflicts"].append(key)
+                rel_target = info.get("preferredPath", key)
+                try:
+                    action = move_collision_safe(
+                        target, self.overwrite_dir / rel_target, recovery_root, rel_target
+                    )
+                    if action == "samefile":
+                        result["samefile_skipped"].append(key)
+                    else:
+                        result["captured_runtime"].append(key)
+                        remember_parents(target)
+                        if action == "conflict":
+                            result["overwrite_conflicts"].append(rel_target)
+                except OSError as exc:
+                    result["identity_conflicts"].append(key)
+                    result["sweep_failures"].append({"key": key, "error": str(exc)})
 
         # 2. Remove or preserve the generated archive modlist.
         for rel, gen in generated.items():
@@ -181,90 +199,38 @@ class RestoreEngine:
             move_path(backup_file, target)
             result["restored"] += 1
 
-        # 4. Snapshot path diff harvest.
-        snapshot_file = self.state_dir / "snapshot.txt"
-        if not snapshot_file.is_file():
+        # 4. Clean-baseline sweep: move every untracked game file to overwrite.
+        baseline = load_baseline(self.state_dir)
+        if baseline is None:
+            result["sweep_skipped"] = "baseline-missing"
             result["harvest_skipped"] = True
             return result
-        known = set()
-        known_dirs = set()
-        try:
-            for line in snapshot_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                low = line.replace("\\", "/").lower()
-                if low.endswith("/"):
-                    known_dirs.add(low.rstrip("/"))
-                else:
-                    known.add(low)
-        except OSError:
+        stale = baseline_stale_reason(baseline, self.game_root, baseline.get("gameExecutable"))
+        if stale:
+            result["sweep_skipped"] = "baseline-stale"
+            result["baselineStale"] = stale
             result["harvest_skipped"] = True
             return result
-
-        matched_known = 0
-        candidate_rels = []
-        all_dirs = []
-        root_str = str(self.game_root)
-        for root, dirs, files in os.walk(root_str, followlinks=False):
-            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
-            for d in dirs:
-                rel_dir = os.path.relpath(os.path.join(root, d), root_str).replace("\\", "/")
-                all_dirs.append(rel_dir)
-            for file_name in files:
-                full = Path(root) / file_name
-                rel = os.path.relpath(str(full), root_str).replace("\\", "/")
-                low = rel.lower()
-                if low in known:
-                    matched_known += 1
-                    continue
-                if is_whitelisted(low):
-                    result["whitelisted"] += 1
-                    continue
-                if self.harvest_filter.is_path_excluded(low):
-                    result["ignored"] += 1
-                    continue
-                candidate_rels.append(rel)
-
-        total_files = matched_known + len(candidate_rels)
-        if total_files >= 20 and matched_known / total_files < 0.10:
-            result["harvest_skipped"] = True
-            self.log(
-                f"Snapshot overlap too low ({matched_known}/{total_files}); skipping harvest."
-            )
-            return result
-
-        for rel in candidate_rels:
+        untracked, all_dirs = scan_game_tree(self.game_root, baseline, data)
+        for rel, key in untracked:
             src = self.game_root / rel
             dst = self.overwrite_dir / rel
-            if dst.exists():
-                if dst.is_file():
-                    try:
-                        equal = sha256_file(dst) == sha256_file(src)
-                    except OSError:
-                        equal = False
-                    if equal:
-                        remove_file(src)
-                        continue
-                conflict = recovery_root / rel
-                conflict.parent.mkdir(parents=True, exist_ok=True)
-                move_path(src, conflict)
-                result["overwrite_conflicts"].append(rel)
-            else:
-                move_path(src, dst)
-                result["harvested"] += 1
-
-        # 5. Remove empty directories left by deployed paths or created at runtime.
-        prune_dirs = set(deploy_parent_dirs)
-        for rel_dir in all_dirs:
-            if rel_dir.lower() not in known_dirs:
-                prune_dirs.add(rel_dir)
-        for rel_dir in sorted(prune_dirs, key=lambda p: p.count("/"), reverse=True):
-            path = self.game_root / rel_dir
             try:
-                if path.is_dir() and not any(path.iterdir()):
-                    path.rmdir()
-                    result["removed_dirs"] += 1
-            except OSError:
-                pass
+                action = move_collision_safe(src, dst, recovery_root, rel)
+            except OSError as exc:
+                result["sweep_failures"].append({"key": key, "error": str(exc)})
+                continue
+            if action == "moved":
+                result["harvested"] += 1
+                result["moved_to_overwrite"] += 1
+            elif action == "samefile":
+                result["samefile_skipped"].append(key)
+            else:
+                result["overwrite_conflicts"].append(rel)
+
+        # 5. Remove empty directories created by deploy or runtime, never baseline dirs.
+        candidate_dirs = set(deploy_parent_dirs) | set(all_dirs)
+        result["removed_dirs"] = prune_empty_dirs(
+            self.game_root, candidate_dirs, baseline.get("dirs") or []
+        )
         return result

@@ -51,9 +51,10 @@ from .controller.ui_progress_trackers import (
     DeployProgressTracker,
     RestoreProgressTracker,
 )
+from .model.engines.baseline import baseline_stale_reason, load_baseline
 from .model.engines.auto_deploy import AutoDeployCoordinator
 from .model.engines.scanner import collect_mod_keys, manifest_keys_for_mod
-from .model.state import atomic_write_json, atomic_write_text, read_json
+from .model.state import atomic_write_json, atomic_write_text, pid_running, read_json
 
 _TOOLBAR_ACTIVE = True
 _CONTROLLERS: Dict[int, "HardlinkController"] = {}
@@ -136,6 +137,13 @@ class HardlinkController:
         self._auto_ui_timer = QTimer()
         self._auto_ui_timer.setInterval(500)
         self._auto_ui_timer.timeout.connect(self._on_auto_tick)
+        self._baseline_warning = ""
+        self._game_pid = None
+        self._game_poll_timer = QTimer()
+        self._game_poll_timer.setInterval(1000)
+        self._game_poll_timer.timeout.connect(self._on_game_poll)
+        self._sweep_worker = None
+        self._tool_session_active = False
         self._toolbar_state = build_toolbar_state("Clean", "", self._game_root, 0)
 
     # ---------- context and state ----------
@@ -278,6 +286,7 @@ class HardlinkController:
         menu.setObjectName("cyberpunkHardlinkMenu")
         specs = (
             ("redeploy", "Redeploy Changed Files", self._on_redeploy_clicked),
+            ("refresh_baseline", "Refresh Clean Baseline...", self.open_refresh_baseline),
             ("dry_run", "Dry Run Preview", self.open_dry_run_preview),
             ("open_state", "Open State Folder", self.open_state_folder),
             ("open_game", "Open Game Root", self.open_game_root),
@@ -346,6 +355,7 @@ class HardlinkController:
             state_dir = state_dir_for(self.organizer, profile_name)
             state, count = self._read_state(state_dir)
         except Exception:
+            self._baseline_warning = ""
             self._toolbar_state = build_toolbar_state("Error", self._profile_name, self._game_root, 0)
             self._apply_toolbar_state()
             return
@@ -357,9 +367,21 @@ class HardlinkController:
         self._state_dir = state_dir
         self._state = state
         self._deployed_count = count
+        self._baseline_warning = self._compute_baseline_warning(state_dir, game_root, state)
         self._toolbar_state = build_toolbar_state(state, profile_name, game_root, count, self._pending_count)
         self._apply_toolbar_state()
         self._sync_auto_state()
+
+    def _compute_baseline_warning(self, state_dir: Path, game_root: Path, state: str) -> str:
+        baseline = load_baseline(state_dir)
+        manifest = Path(state_dir) / "manifest.json"
+        if baseline is None:
+            if state in ("Deployed", "Dirty") or manifest.is_file():
+                return "Baseline missing - Restore, then Refresh Baseline"
+            return ""
+        if baseline_stale_reason(baseline, game_root):
+            return "Baseline stale - Refresh Baseline"
+        return ""
 
     def _apply_toolbar_state(self) -> None:
         model = self._toolbar_state
@@ -403,6 +425,8 @@ class HardlinkController:
                         text = "Hardlink: Auto-deploying"
                     elif auto["pending"]:
                         text = f"Hardlink: {int(auto['pending']):,} changes pending - Redeploy"
+                if self._baseline_warning and text == model.status_text:
+                    text = f"Hardlink: {self._baseline_warning}"
                 self._status_label.setText(text)
 
     def _set_busy(self, busy: bool) -> None:
@@ -494,11 +518,136 @@ class HardlinkController:
             self._apply_toolbar_state()
 
     def notify_tool_session(self, running: bool) -> None:
+        self._tool_session_active = bool(running)
         if self._auto is not None:
             try:
                 self._auto.notify_tool_session(bool(running))
             except Exception:
                 pass
+        if not running:
+            self._schedule_exit_sweep()
+
+    def _on_game_poll(self) -> None:
+        if not self._game_pid:
+            self._game_poll_timer.stop()
+            return
+        try:
+            if pid_running(self._game_pid):
+                return
+        except Exception:
+            pass
+        self._game_pid = None
+        self._game_poll_timer.stop()
+        self._schedule_exit_sweep()
+
+    def _schedule_exit_sweep(self) -> None:
+        if self.main_window is None:
+            return
+        QTimer.singleShot(300, self._run_exit_sweep_if_deployed)
+
+    def _run_exit_sweep_if_deployed(self) -> None:
+        if self._sweep_worker is not None:
+            return
+        if self._busy:
+            QTimer.singleShot(1000, self._run_exit_sweep_if_deployed)
+            return
+        if self._game_pid and pid_running(self._game_pid):
+            return
+        if self._tool_session_active:
+            return
+        context = self._current_context()
+        if context is None or context.state not in ("Deployed", "Dirty"):
+            return
+        try:
+            engine = build_engine(self.organizer)
+        except Exception:
+            return
+        self._busy = True
+        self._apply_toolbar_state()
+        worker = OperationWorker(lambda: engine.sweep_runtime_files())
+        self._sweep_worker = worker
+        worker.done.connect(self._on_exit_sweep_done)
+        worker.start()
+
+    def _on_exit_sweep_done(self, success: bool, message: str, result) -> None:
+        self._sweep_worker = None
+        self._busy = False
+        if success and isinstance(result, dict):
+            if self._auto is not None and result.get("capturedKeys"):
+                try:
+                    self._auto.suppress_keys(result["capturedKeys"])
+                    QTimer.singleShot(1000, self._auto.clear_suppressed)
+                except Exception:
+                    pass
+            skipped = result.get("skipped")
+            if skipped == "baseline-stale":
+                self._baseline_warning = "Baseline stale - Refresh Baseline"
+            elif skipped == "baseline-missing":
+                self._baseline_warning = "Baseline missing - Restore, then Refresh Baseline"
+        elif not success:
+            if "already running" in str(message).lower():
+                QTimer.singleShot(1500, self._run_exit_sweep_if_deployed)
+            else:
+                self._status_message(f"Runtime sweep failed: {clean_error_message(message)}", 10000)
+        self.refresh()
+        if success and isinstance(result, dict):
+            if result.get("failures"):
+                self._status_message(
+                    f"Runtime sweep failed for {len(result['failures'])} file(s); state is {result.get('state', self._state)}.",
+                    10000,
+                )
+            elif result.get("conflicts"):
+                self._status_message(
+                    f"Captured {result['captured']} runtime file(s); {len(result['conflicts'])} conflict(s) in reports.",
+                    10000,
+                )
+            elif result.get("captured"):
+                self._status_message(
+                    f"Captured {result['captured']} runtime file(s) to Overwrite.", 8000
+                )
+
+    def open_refresh_baseline(self) -> None:
+        if self._busy:
+            return
+        context = self._current_context()
+        if context is None:
+            return
+        if context.state != "Clean" or (Path(context.state_dir) / "manifest.json").is_file():
+            self._baseline_warning = "Restore before Refresh Baseline"
+            self._apply_toolbar_state()
+            QMessageBox.warning(
+                self.main_window,
+                "Refresh Clean Baseline",
+                "Restore the deployment first. The clean baseline can only be captured while the game folder is clean.",
+            )
+            return
+        question = "Capture the current game folder as the clean baseline?"
+        try:
+            buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            yes = QMessageBox.StandardButton.Yes
+        except AttributeError:
+            buttons = QMessageBox.Yes | QMessageBox.No
+            yes = QMessageBox.Yes
+        if QMessageBox.question(
+            self.main_window, "Refresh Clean Baseline", question, buttons
+        ) != yes:
+            return
+        def fn():
+            return build_engine(self.organizer).refresh_baseline()
+        self._run_progress(
+            "Refreshing Clean Baseline",
+            fn,
+            BusyProgressTracker("Scanning game folder"),
+            on_success=self._on_baseline_refreshed,
+            operation="baseline",
+            context=context,
+        )
+
+    def _on_baseline_refreshed(self, result) -> None:
+        self._baseline_warning = ""
+        count = result.get("files", 0) if isinstance(result, dict) else 0
+        self._status_message(f"Clean baseline refreshed ({int(count):,} files).", 8000)
+        self._apply_toolbar_state()
 
     # ---------- primary and menu actions ----------
 
@@ -940,6 +1089,8 @@ class HardlinkController:
         try:
             settings = read_game_settings(self.organizer)
             pid = launch_game(self.organizer, settings)
+            self._game_pid = pid
+            self._game_poll_timer.start()
             if self._auto is not None:
                 try:
                     self._auto.notify_direct_launch(pid)

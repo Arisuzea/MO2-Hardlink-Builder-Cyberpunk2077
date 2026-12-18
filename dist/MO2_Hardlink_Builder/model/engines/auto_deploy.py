@@ -63,6 +63,7 @@ class AutoDeployCoordinator:
         self.stability_checker = stability_checker
         self._lock = threading.RLock()
         self._pending = set()
+        self._suppressed = set()
         self._paused = False
         self._running = False
         self._overflow = False
@@ -186,6 +187,14 @@ class AutoDeployCoordinator:
             if self._pending and not self._paused:
                 self._schedule_retry()
 
+    def suppress_keys(self, keys):
+        with self._lock:
+            self._suppressed.update(normalize_key(key) for key in keys or [])
+
+    def clear_suppressed(self):
+        with self._lock:
+            self._suppressed.clear()
+
     # ---------- events ----------
 
     def handle_events(self, rel_paths, overflow=False):
@@ -203,7 +212,7 @@ class AutoDeployCoordinator:
                 if len(parts) < 2 or parts[0] not in active:
                     continue
                 key = event_to_target_key(text, hf)
-                if key:
+                if key and key not in self._suppressed:
                     keys.add(key)
             if keys:
                 self._pending.update(keys)

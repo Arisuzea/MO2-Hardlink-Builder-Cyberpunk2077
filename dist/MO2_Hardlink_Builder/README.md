@@ -34,10 +34,10 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
 - `Redeploy` toolbar button (and menu item): runs a diff against the manifest
   and applies only Add, Replace, Repair, and Remove operations. In-place
   hardlink edits are a no-op; atomic saves that broke a hardlink are repaired.
-- Dropdown menu: `Redeploy Changed Files`, `Dry Run Preview`,
-  `Open State Folder`, `Open Game Root`, `Harvest Filter...`,
-  `Last Operation Report...`, `Launch Directly`, and the opt-in
-  `Auto-Deploy File Changes` checkable action (default off).
+- Dropdown menu: `Redeploy Changed Files`, `Refresh Clean Baseline...`,
+  `Dry Run Preview`, `Open State Folder`, `Open Game Root`,
+  `Harvest Filter...`, `Last Operation Report...`, `Launch Directly`, and the
+  opt-in `Auto-Deploy File Changes` checkable action (default off).
 - Preview and result dialogs use aligned key-value rows, have a secondary
   `Show Details` section, and never display raw dictionaries or JSON.
 - Deploy and Restore reports are saved to `<state>/reports/last-operation.json`
@@ -48,14 +48,31 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
 - Hardlinks every winning mod file, including RCF storage, CET state, RED4ext
   config, and `r6/cache`. Copy fallback is used only if `os.link` fails.
 - Generated `archive/pc/mod/modlist.txt` is copied, never hardlinked.
-- `snapshot.txt` records paths only. Restore harvests only paths absent from
-  that snapshot into `overwrite/` and prunes empty directories left by deployed
-  paths or runtime creation.
-- In-place writes through a hardlink mutate the mod or overwrite source. This is
-  intentional Amethyst-style Phase 1 behavior. Existing known paths are not
-  harvested. Replacing a path with a new inode is left in place and reported.
-- Logs, dumps, and caches listed in `harvest_filters.txt` are excluded from
-  deploy scanning and runtime harvesting.
+- `clean_baseline.json` is captured once before the first Deploy when neither
+  it nor `manifest.json` exists, then never rewritten by Deploy/Redeploy.
+  It stores normalized vanilla file paths with size and mtime, normalized
+  directories, and the game executable's file version, size, and mtime.
+- A manifest without a baseline never auto-snapshots; the inline status warns
+  `Baseline missing - Restore, then Refresh Baseline`. `Refresh Clean Baseline...`
+  is blocked while deployed and writes atomically when the state is Clean.
+- Restore sweeps `current_game_files - clean_baseline - deploy_manifest` into
+  `overwrite/` with collision safety: existing different files are kept and
+  the incoming file is moved under `reports/recovery-<stamp>/`; `samefile`
+  collisions are skipped and flagged. Dirty deployed targets from atomic
+  saves are captured to `overwrite/` before restoring vanilla backups.
+  Only directories absent from the baseline are pruned.
+- A missing or stale baseline skips the sweep with an inline warning. The
+  baseline survives Restore and is never deleted by cleanup.
+- When state is Deployed or Dirty, game/tool exit sweeps untracked runtime
+  files into `overwrite/` and hardlinks them back as `Overwrite` manifest
+  entries. The sweep is gated on no running game/tool, verifies the exe
+  fingerprint, rolls back failed links, and marks state Dirty on failures.
+- In-place writes through a hardlink still mutate the mod or overwrite
+  source. Existing known paths are not swept; paths absent from the baseline
+  and manifest are moved to `overwrite/` regardless of extension or log
+  filters. `harvest_filters.txt` still excludes mod paths during deploy scan.
+- `snapshot.txt` is still written for progress trackers and report history,
+  but it is no longer the sweep source.
 - State lives under `<MO2 instance>/plugins/data/MO2_Hardlink_Builder/<profile>/`.
 
 ## Reconcile and Auto-Deploy
