@@ -15,7 +15,6 @@ for entry in (str(PLUGIN), str(PROJECT)):
 
 from tests.test_phase1 import Fixture  # noqa: E402
 from model.engines.path_utils import is_same_file  # noqa: E402
-from model.engines.auto_deploy import AutoDeployCoordinator  # noqa: E402
 
 RCF_KEY = "r6/storages/redscriptconfigframework/1stncbank.json"
 RCF_REL = "r6/storages/RedscriptConfigFramework/1stNCBank.json"
@@ -266,19 +265,6 @@ class BaselineTests(unittest.TestCase):
         manifest = engine.read_manifest()
         self.assertIn("r6/logs/b.log", manifest["entries"])
         self.assertNotIn("r6/logs/a.log", manifest["entries"])
-
-    def test_auto_deploy_suppression_blocks_captured_keys(self):
-        engine = self.f.engine()
-        engine.deploy()
-        coord = AutoDeployCoordinator(engine, enable_watcher=False, stability_wait=0.0,
-                                      process_checker=lambda: [], stability_checker=lambda path: True)
-        coord.suppress_keys(["r6/config/runtime.txt"])
-        coord.handle_events(["ModA/r6/config/runtime.txt"])
-        self.assertEqual(coord.pending_count, 0)
-        coord.clear_suppressed()
-        coord.handle_events(["ModA/r6/config/runtime.txt"])
-        self.assertEqual(coord.pending_count, 1)
-
 
 if __name__ == "__main__":
     unittest.main()

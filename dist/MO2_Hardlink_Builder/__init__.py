@@ -7,7 +7,7 @@ from .fallback_tools import (
     FallbackSettingsTool,
 )
 
-PLUGIN_VERSION = (6, 4, 0)
+PLUGIN_VERSION = (6, 4, 1)
 PLUGIN_VERSION_TEXT = ".".join(map(str, PLUGIN_VERSION))
 
 
@@ -36,10 +36,6 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
             mod_list.onModInstalled(self._on_mod_installed)
         except Exception:
             pass
-        try:
-            organizer.onPluginSettingChanged(self._on_plugin_setting_changed)
-        except Exception:
-            pass
         return True
 
     def name(self):
@@ -65,16 +61,6 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
 
     def requirements(self) -> list:
         return []
-
-    def settings(self):
-        try:
-            return [mobase.PluginSetting(
-                "autoDeployFiles",
-                "Watch mods/ and auto-deploy individual changed winning files",
-                False,
-            )]
-        except Exception:
-            return []
 
     def _on_ui_initialized(self, main_window):
         self.__main_window = main_window
@@ -129,15 +115,6 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
             self.__ui.on_modlist_event("installed", str(name))
         except Exception:
             pass
-
-    def _on_plugin_setting_changed(self, plugin_name, key, old_value, new_value):
-        if str(plugin_name) != self.name() or str(key) != "autoDeployFiles":
-            return
-        if self.__ui is not None:
-            try:
-                self.__ui.apply_auto_setting(new_value)
-            except Exception:
-                pass
 
     def _on_about_to_run(self, app_path_str, wd, args):
         try:

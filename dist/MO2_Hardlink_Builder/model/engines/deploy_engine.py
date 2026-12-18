@@ -30,7 +30,7 @@ from .path_utils import ensure_long_path, is_same_file, normalize_key
 from .restore_engine import RestoreEngine, identity_matches, move_path, remove_file, sha256_file
 from .scanner import GENERATED_MODLIST, scan_profile
 
-PLUGIN_VERSION = "6.4.0"
+PLUGIN_VERSION = "6.4.1"
 SCHEMA_VERSION = 1
 ONE_GIB = 1024 * 1024 * 1024
 

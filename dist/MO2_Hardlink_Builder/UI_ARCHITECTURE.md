@@ -4,7 +4,7 @@
 
 - `ui_integration.py` attaches to MO2's main window. The primary control is a native `QToolButton` added to the main `QToolBar` (`toolBar`) before `actionSettings`. It uses native toolbutton popup mode, native icon sizing, and native menu widgets. A second native `Redeploy` `QToolButton` sits beside it. No standalone dashboard window and no custom colors or stylesheets.
 - The same button carries the state-aware primary action and a `QMenu` dropdown. Clean shows `Deploy`; Deployed, Dirty, and Interrupted show `Restore` with a warning icon for Dirty or Interrupted; Error shows `Inspect Report`.
-- A permanent `QLabel` on MO2's existing `QStatusBar` shows `Hardlink: Clean`, `Hardlink: Deployed (N files)`, `Hardlink: Dirty`, `Hardlink: Interrupted`, `Hardlink: Working`, or `Hardlink: Error`. Pending modlist or auto-deploy changes replace the text with `Hardlink: N changes pending - Redeploy`; an auto batch briefly shows `Hardlink: Auto-deploying`.
+- A permanent `QLabel` on MO2's existing `QStatusBar` shows `Hardlink: Clean`, `Hardlink: Deployed (N files)`, `Hardlink: Dirty`, `Hardlink: Interrupted`, `Hardlink: Working`, or `Hardlink: Error`. Pending modlist changes replace the text with `Hardlink: N changes pending - Redeploy`.
 - Dialogs are native `QDialog` instances built only from `QFormLayout`, `QLabel`, `QPushButton`, `QPlainTextEdit`, `QProgressDialog`, and `QMessageBox`. Preview and result dialogs share one formatter with aligned key-value rows and a secondary `Show Details` section.
 
 ## Fallback Path
@@ -17,7 +17,6 @@
 ## Threading and Progress
 
 - Preview scans, manifest loads, Deploy, Restore, and Redeploy run in `OperationWorker(QThread)`. Only that worker touches the engine and filesystem mutation APIs.
-- Opt-in auto-deploy runs in `model/engines/auto_deploy.py` on a background watcher thread with the shared engine lock; it never shows modal dialogs or replaces the last manual operation report.
 - `OperationProgress` owns a native `QProgressDialog` with its cancel button removed, blocks window close and Esc while the worker runs, and polls a read-only progress tracker every 150 ms on the UI thread.
 - `DeployProgressTracker` watches the planned backup files, hardlink targets, generated modlist target, snapshot file, and state file to drive phase names and the determinate `x / y files` count.
 - `RestoreProgressTracker` watches deployed targets disappearing, generated files disappearing, backup targets reappearing, and the final Restore state to switch from removal to cleanup.
@@ -36,5 +35,4 @@
 | `controller/ui_progress.py` | Worker thread and `QProgressDialog` wrapper |
 | `controller/ui_progress_trackers.py` | Read-only phase and progress polling |
 | `model/engines/scanner.py` | Profile scan and shared mod-to-target path mapping |
-| `model/engines/auto_deploy.py` | Opt-in debounced scoped auto-deploy coordinator |
-| `model/engines/watcher.py` | Native `ReadDirectoryChangesW` watcher and lock probe |
+| `model/engines/baseline.py` | Clean baseline snapshot, exe fingerprint, and sweep helpers |
