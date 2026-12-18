@@ -87,6 +87,21 @@ def iter_mod_target_keys(mod_dir, harvest_filter):
                 yield key
 
 
+def collect_mod_keys(mods_dir, mod_name, harvest_filter) -> set:
+    folder = Path(mods_dir) / mod_name
+    if not folder.is_dir():
+        return set()
+    return set(iter_mod_target_keys(folder, harvest_filter))
+
+
+def manifest_keys_for_mod(manifest, mod_name) -> set:
+    entries = (manifest or {}).get("entries") or {}
+    return {
+        key for key, info in entries.items()
+        if isinstance(info, dict) and info.get("mod") == mod_name
+    }
+
+
 def scan_profile(mods_dir, overwrite_dir, profile_dir, active_mods, harvest_filter):
     mods_dir = Path(mods_dir)
     overwrite_dir = Path(overwrite_dir)

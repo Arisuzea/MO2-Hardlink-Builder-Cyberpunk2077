@@ -44,12 +44,13 @@ from .controller.ui_format import (
     clean_error_message,
     format_report_payload,
 )
-from .controller.ui_progress import OperationProgress
+from .controller.ui_progress import OperationProgress, OperationWorker
 from .controller.ui_progress_trackers import (
     BusyProgressTracker,
     DeployProgressTracker,
     RestoreProgressTracker,
 )
+from .model.engines.scanner import collect_mod_keys, manifest_keys_for_mod
 from .model.state import atomic_write_json, atomic_write_text, read_json
 
 _TOOLBAR_ACTIVE = True
@@ -120,6 +121,13 @@ class HardlinkController:
         self._state_dir = Path(".")
         self._state = "Clean"
         self._deployed_count = 0
+        self._pending_count = 0
+        self._modlist_events = []
+        self._pending_worker = None
+        self._modlist_timer = QTimer()
+        self._modlist_timer.setSingleShot(True)
+        self._modlist_timer.setInterval(500)
+        self._modlist_timer.timeout.connect(self._on_modlist_timer)
         self._toolbar_state = build_toolbar_state("Clean", "", self._game_root, 0)
 
     # ---------- context and state ----------
@@ -324,12 +332,14 @@ class HardlinkController:
             self._apply_toolbar_state()
             return
 
+        if profile_name != self._profile_name:
+            self._pending_count = 0
         self._profile_name = profile_name
         self._game_root = game_root
         self._state_dir = state_dir
         self._state = state
         self._deployed_count = count
-        self._toolbar_state = build_toolbar_state(state, profile_name, game_root, count)
+        self._toolbar_state = build_toolbar_state(state, profile_name, game_root, count, self._pending_count)
         self._apply_toolbar_state()
 
     def _apply_toolbar_state(self) -> None:
@@ -402,6 +412,48 @@ class HardlinkController:
         if self.main_window is None:
             return
         QTimer.singleShot(0, self._refresh_if_idle)
+
+    def on_modlist_event(self, kind: str, name: str) -> None:
+        self._modlist_events.append((str(kind), str(name)))
+        self._modlist_timer.start()
+
+    def _on_modlist_timer(self) -> None:
+        if not self._modlist_events:
+            return
+        if self._busy:
+            self._modlist_timer.start()
+            return
+        events = self._modlist_events
+        self._modlist_events = []
+        try:
+            engine = build_engine(self.organizer)
+        except Exception:
+            return
+
+        def fn():
+            hf = engine._harvest_filter()
+            keys = set()
+            for kind, name in events:
+                if kind == "removed":
+                    keys.update(manifest_keys_for_mod(engine.read_manifest(), name))
+                else:
+                    keys.update(collect_mod_keys(engine.mods_dir, name, hf))
+            return engine.pending_diff(None if not keys else keys)
+
+        worker = OperationWorker(fn)
+        self._pending_worker = worker
+        worker.done.connect(self._on_pending_done)
+        worker.start()
+
+    def _on_pending_done(self, success: bool, message: str, result) -> None:
+        self._pending_worker = None
+        if success and isinstance(result, list):
+            self._pending_count = len(result)
+            self._toolbar_state = build_toolbar_state(
+                self._state, self._profile_name, self._game_root,
+                self._deployed_count, self._pending_count,
+            )
+            self._apply_toolbar_state()
 
     def _refresh_if_idle(self) -> None:
         if not self._busy:
@@ -636,6 +688,11 @@ class HardlinkController:
         self._busy = False
 
         if operation in ("deploy", "restore", "reconcile") and context is not None:
+            if success:
+                if operation == "reconcile" and isinstance(result, dict):
+                    self._pending_count = len(result.get("conflicts") or [])
+                else:
+                    self._pending_count = 0
             state_after = ""
             try:
                 state_after, _ = self._read_state(context.state_dir)

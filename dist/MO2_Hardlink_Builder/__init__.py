@@ -27,6 +27,14 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
                 organizer.onProfileChanged(self._on_profile_changed)
             except Exception:
                 pass
+        try:
+            mod_list = organizer.modList()
+            mod_list.onModStateChanged(self._on_mod_state_changed)
+            mod_list.onModMoved(self._on_mod_moved)
+            mod_list.onModRemoved(self._on_mod_removed)
+            mod_list.onModInstalled(self._on_mod_installed)
+        except Exception:
+            pass
         return True
 
     def name(self):
@@ -77,6 +85,38 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
                 self.__ui.schedule_refresh()
             except Exception:
                 pass
+
+    def _on_mod_state_changed(self, states):
+        if self.__ui is None:
+            return
+        try:
+            for name in (states or {}).keys():
+                self.__ui.on_modlist_event("state", str(name))
+        except Exception:
+            pass
+
+    def _on_mod_moved(self, name, old_priority, new_priority):
+        if self.__ui is not None:
+            try:
+                self.__ui.on_modlist_event("moved", str(name))
+            except Exception:
+                pass
+
+    def _on_mod_removed(self, name):
+        if self.__ui is not None:
+            try:
+                self.__ui.on_modlist_event("removed", str(name))
+            except Exception:
+                pass
+
+    def _on_mod_installed(self, mod):
+        if self.__ui is None:
+            return
+        try:
+            name = mod.name() if hasattr(mod, "name") else str(mod)
+            self.__ui.on_modlist_event("installed", str(name))
+        except Exception:
+            pass
 
     def _on_about_to_run(self, app_path_str, wd, args):
         try:
