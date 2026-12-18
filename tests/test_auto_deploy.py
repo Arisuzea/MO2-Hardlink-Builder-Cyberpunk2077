@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
 PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
@@ -120,6 +121,36 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(coord.pending_count, 0)
         self.assertFalse(coord.flush())
 
+    def test_stop_cancels_orphaned_max_wait_timer(self):
+        engine = self.f.engine()
+        engine.deploy()
+        called = []
+        engine.reconcile = lambda paths=None: called.append(paths) or {}
+        procs = {"list": ["Cyberpunk2077.exe"]}
+        coord = self.make(engine, debounce=0.02, max_wait=0.25, process_checker=lambda: procs["list"])
+        coord.handle_events([RCF_EVENT])
+        time.sleep(0.1)
+        coord.stop()
+        procs["list"] = []
+        time.sleep(0.35)
+        self.assertEqual(called, [])
+        self.assertFalse(coord.flush())
+
+    def test_direct_launch_pid_blocks_until_process_exits(self):
+        engine = self.f.engine()
+        engine.deploy()
+        called = []
+        engine.reconcile = lambda paths=None: called.append(paths) or {}
+        coord = self.make(engine)
+        coord.notify_direct_launch(999999)
+        with mock.patch("model.engines.auto_deploy.pid_running", return_value=True):
+            coord.handle_events([RCF_EVENT])
+            self.assertFalse(coord.flush())
+            self.assertEqual(called, [])
+        coord.notify_direct_launch(0)
+        self.assertTrue(coord.flush())
+        self.assertEqual(len(called), 1)
+
     def test_storm_breaker_pauses_and_requires_redeploy(self):
         engine = self.f.engine()
         engine.deploy()
@@ -153,7 +184,6 @@ class AutoDeployTests(unittest.TestCase):
         self.assertEqual(target.stat().st_ino, (self.f.mods / "ModB" / RCF_REL).stat().st_ino)
         self.assertEqual(coord.pending_count, 0)
 
-        coord.stop()
         coord.notify_tool_session(True)
         coord.handle_events([RCF_EVENT])
         self.assertFalse(coord.flush())

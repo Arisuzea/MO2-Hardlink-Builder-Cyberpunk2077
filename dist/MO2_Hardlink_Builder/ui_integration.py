@@ -460,8 +460,22 @@ class HardlinkController:
         elif self._auto is not None:
             self._stop_auto()
 
+    def _apply_auto_enabled(self, value) -> None:
+        if isinstance(value, bool):
+            self._auto_enabled = value
+        else:
+            self._auto_enabled = str(value).strip().lower() in ("true", "1", "yes", "on")
+        action = self._actions.get("auto_deploy")
+        if action is not None:
+            action.setChecked(self._auto_enabled)
+
+    def apply_auto_setting(self, value) -> None:
+        self._apply_auto_enabled(value)
+        self._sync_auto_state()
+        self._apply_toolbar_state()
+
     def _on_auto_toggle(self, checked) -> None:
-        self._auto_enabled = bool(checked)
+        self._apply_auto_enabled(bool(checked))
         try:
             self.organizer.setPluginSetting(PLUGIN_NAME, "autoDeployFiles", self._auto_enabled)
         except Exception:
@@ -518,7 +532,7 @@ class HardlinkController:
     def _on_modlist_timer(self) -> None:
         if not self._modlist_events:
             return
-        if self._busy:
+        if self._busy or self._pending_worker is not None:
             self._modlist_timer.start()
             return
         events = self._modlist_events

@@ -549,9 +549,9 @@ class DeploymentEngine:
         if target.is_file():
             old_sha = old.get("sha256") if old else None
             current_sha = sha256_file(target)
-            if old_sha and current_sha == old_sha:
+            if (old_sha and current_sha == old_sha) or gen["sha256"] == current_sha:
                 pass
-            elif gen["sha256"] != current_sha and rel not in backups:
+            elif old_sha is None and rel not in backups:
                 st = target.stat()
                 backup_rel = f"backups/{rel}"
                 move_path(target, self.state_dir / backup_rel)
@@ -563,6 +563,11 @@ class DeploymentEngine:
                     "backupPath": backup_rel,
                 }
                 result["backups"] += 1
+            else:
+                recovery = self.state_dir / "reports" / f"reconcile-recovery-{stamp}" / rel
+                recovery.parent.mkdir(parents=True, exist_ok=True)
+                move_path(target, recovery)
+                result["recovered"].append(rel)
 
         content = self._generated_content(gen["names"])
         if overwrite.exists():
@@ -617,7 +622,7 @@ class DeploymentEngine:
                 or GENERATED_MODLIST in scope
                 or any(k.startswith("archive/pc/mod/") for k in scope)
             )
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             result = {
                 "state": "Deployed", "adds": 0, "replaces": 0, "repairs": 0,
                 "removes": 0, "noops": 0, "backups": 0, "generated": 0,
@@ -723,8 +728,8 @@ class DeploymentEngine:
                                 continue
                             remove_file(target)
                             removed_targets.append(target)
-                        self._restore_backup(key, target, backups)
                         entries.pop(key, None)
+                        self._restore_backup(key, target, backups)
                         result["removes"] += 1
                         continue
 
@@ -765,6 +770,11 @@ class DeploymentEngine:
                 remove_file(journal)
                 return result
             except Exception:
+                try:
+                    manifest["state"] = "Dirty"
+                    atomic_write_json(self.state_dir / "manifest.json", manifest)
+                except Exception:
+                    pass
                 save_state(self.state_dir, {
                     "state": "Dirty",
                     "profile": self.profile_name,

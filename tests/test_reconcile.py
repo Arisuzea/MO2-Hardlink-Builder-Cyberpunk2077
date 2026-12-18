@@ -175,6 +175,44 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(engine.status()["state"], "Deployed")
         self.assertFalse((self.f.state / "reconcile-journal.json").exists())
 
+    def test_failed_add_after_backup_keeps_vanilla_restorable(self):
+        self.f.write_game("r6/a.txt", "vanilla-a")
+        engine = self.f.engine()
+        engine.deploy()
+        self.f.write_mod("ModA", "r6/a.txt", "mod-a")
+        self.f.write_mod("ModA", "r6/z.txt", "mod-z")
+        real_place = engine._place_entry
+        calls = {"n": 0}
+
+        def flaky_place(info):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("simulated placement failure after backup")
+            return real_place(info)
+
+        with mock.patch.object(engine, "_place_entry", side_effect=flaky_place):
+            with self.assertRaises(RuntimeError):
+                engine.reconcile()
+        self.assertEqual(engine.status()["state"], "Dirty")
+        engine.restore()
+        self.assertEqual((self.f.game / "r6/a.txt").read_text(encoding="utf-8"), "vanilla-a")
+        self.assertFalse((self.f.state / "backups/r6/a.txt").exists())
+        self.assertEqual(engine.status()["state"], "Clean")
+
+    def test_generated_modlist_diverged_target_is_preserved(self):
+        engine = self.f.engine()
+        engine.deploy()
+        target = self.f.game / "archive/pc/mod/modlist.txt"
+        target.write_text("user edited modlist", encoding="utf-8")
+        self.f.write_mod("ModA", "archive/pc/mod/c.archive", "C")
+        result = engine.reconcile(["archive/pc/mod/c.archive"])
+        self.assertEqual(result["generated"], 1)
+        self.assertIn("archive/pc/mod/modlist.txt", result["recovered"])
+        recovery = list((self.f.state / "reports").glob("reconcile-recovery-*/archive/pc/mod/modlist.txt"))
+        self.assertTrue(recovery)
+        self.assertEqual(recovery[0].read_text(encoding="utf-8"), "user edited modlist")
+        self.assertIn("c.archive", target.read_text(encoding="utf-8"))
+
     def test_scoped_reconcile_does_not_clear_modlist_dirty_state(self):
         engine = self.f.engine()
         engine.deploy()

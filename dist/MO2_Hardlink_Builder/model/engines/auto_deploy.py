@@ -75,6 +75,7 @@ class AutoDeployCoordinator:
         self._enable_watcher = enable_watcher
         self.last_result = None
         self.version = 0
+        self._stopped = False
         self._load_pending()
 
     # ---------- state ----------
@@ -108,24 +109,29 @@ class AutoDeployCoordinator:
         except Exception:
             pass
 
-    def _pending_path(self) -> Path:
-        return Path(self.engine.state_dir) / PENDING_FILE
+    def _pending_path(self, engine=None) -> Path:
+        engine = engine or self.engine
+        return Path(engine.state_dir) / PENDING_FILE
 
     def _load_pending(self):
+        engine = self.engine
         try:
-            data = read_json(self._pending_path(), default=None)
+            data = read_json(self._pending_path(engine), default=None)
         except ValueError:
             return
         if isinstance(data, dict) and isinstance(data.get("pending"), list):
             self._pending.update(normalize_key(item) for item in data["pending"])
             self._overflow = bool(data.get("overflow"))
+            if self._overflow:
+                self._paused = True
 
-    def _save_pending(self):
+    def _save_pending(self, engine=None):
+        engine = engine or self.engine
         try:
             if not self._pending and not self._overflow:
-                remove_file(self._pending_path())
+                remove_file(self._pending_path(engine))
                 return
-            atomic_write_json(self._pending_path(), {
+            atomic_write_json(self._pending_path(engine), {
                 "pending": sorted(self._pending),
                 "overflow": self._overflow,
             })
@@ -135,6 +141,8 @@ class AutoDeployCoordinator:
     # ---------- lifecycle ----------
 
     def start(self):
+        with self._lock:
+            self._stopped = False
         if self._watcher is None and self._enable_watcher:
             self._watcher = DirectoryWatcher(self.engine.mods_dir, self.handle_events)
             self._watcher.start()
@@ -142,12 +150,13 @@ class AutoDeployCoordinator:
             self._schedule_debounce()
 
     def stop(self):
+        with self._lock:
+            self._stopped = True
+            self._cancel_timers()
+            self._save_pending(self.engine)
         if self._watcher is not None:
             self._watcher.stop()
             self._watcher = None
-        with self._lock:
-            self._cancel_timers()
-            self._save_pending()
 
     def set_engine(self, engine):
         with self._lock:
@@ -180,8 +189,10 @@ class AutoDeployCoordinator:
     # ---------- events ----------
 
     def handle_events(self, rel_paths, overflow=False):
-        hf = HarvestFilter.load(self.engine.harvest_filter_path)
-        active = set(self.engine.active_mods)
+        with self._lock:
+            engine = self.engine
+        hf = HarvestFilter.load(engine.harvest_filter_path)
+        active = set(engine.active_mods)
         keys = set()
         with self._lock:
             if overflow:
@@ -197,8 +208,8 @@ class AutoDeployCoordinator:
             if keys:
                 self._pending.update(keys)
             if keys or overflow:
-                self._save_pending()
-                if not self._paused:
+                self._save_pending(engine)
+                if not self._stopped and not self._paused:
                     self._schedule_debounce()
                     self._schedule_max_wait()
                 self._notify()
@@ -206,7 +217,7 @@ class AutoDeployCoordinator:
     def _schedule_debounce(self):
         if self._debounce_timer is not None:
             self._debounce_timer.cancel()
-        timer = threading.Timer(self.debounce, self._timer_flush)
+        timer = threading.Timer(self.debounce, self._timer_flush, args=("debounce",))
         timer.daemon = True
         self._debounce_timer = timer
         timer.start()
@@ -214,7 +225,7 @@ class AutoDeployCoordinator:
     def _schedule_max_wait(self):
         if self._max_timer is not None:
             return
-        timer = threading.Timer(self.max_wait, self._timer_flush)
+        timer = threading.Timer(self.max_wait, self._timer_flush, args=("max",))
         timer.daemon = True
         self._max_timer = timer
         timer.start()
@@ -222,7 +233,7 @@ class AutoDeployCoordinator:
     def _schedule_retry(self, delay=2.0):
         if self._retry_timer is not None:
             return
-        timer = threading.Timer(float(delay), self._timer_flush)
+        timer = threading.Timer(float(delay), self._timer_flush, args=("retry",))
         timer.daemon = True
         self._retry_timer = timer
         timer.start()
@@ -234,12 +245,15 @@ class AutoDeployCoordinator:
                 timer.cancel()
                 setattr(self, name, None)
 
-    def _timer_flush(self):
+    def _timer_flush(self, kind="debounce"):
         with self._lock:
-            self._debounce_timer = None
-            self._max_timer = None
-            self._retry_timer = None
-            if self._running or self._paused:
+            if kind == "debounce":
+                self._debounce_timer = None
+            elif kind == "max":
+                self._max_timer = None
+            elif kind == "retry":
+                self._retry_timer = None
+            if self._stopped or self._running or self._paused:
                 return
             if not self._pending and not self._overflow:
                 return
@@ -281,8 +295,9 @@ class AutoDeployCoordinator:
 
     def flush(self) -> bool:
         with self._lock:
-            if self._running or self._paused:
+            if self._stopped or self._running or self._paused:
                 return False
+            engine = self.engine
             keys = set(self._pending)
             overflow = self._overflow
             if not keys and not overflow:
@@ -297,7 +312,7 @@ class AutoDeployCoordinator:
                     self._paused = True
                     self._pending.update(keys)
                     self._overflow = overflow
-                    self._save_pending()
+                    self._save_pending(engine)
                 return False
             if self._gate_blocked():
                 with self._lock:
@@ -305,14 +320,19 @@ class AutoDeployCoordinator:
                     self._schedule_retry()
                 return False
             sources = []
-            if keys and hasattr(self.engine, "desired_sources"):
-                sources = self.engine.desired_sources(keys)
+            if keys and hasattr(engine, "desired_sources"):
+                sources = engine.desired_sources(keys)
             if any(not self._is_stable(path) for path in sources):
                 with self._lock:
                     self._pending.update(keys)
                     self._schedule_retry()
                 return False
-            result = self.engine.reconcile(sorted(keys))
+            with self._lock:
+                if self._stopped:
+                    self._pending.update(keys)
+                    self._save_pending(engine)
+                    return False
+            result = engine.reconcile(sorted(keys))
             with self._lock:
                 self.last_result = result
                 self.version += 1
@@ -320,7 +340,7 @@ class AutoDeployCoordinator:
                 if conflicts:
                     self._pending.update(conflicts)
                     self._paused = True
-                self._save_pending()
+                self._save_pending(engine)
             return True
         except RuntimeError as exc:
             with self._lock:
@@ -334,11 +354,11 @@ class AutoDeployCoordinator:
             with self._lock:
                 self._pending.update(keys)
                 self._paused = True
-                self._save_pending()
+                self._save_pending(engine)
             return False
         finally:
             with self._lock:
                 self._running = False
-                if self._pending and not self._paused and self._retry_timer is None:
+                if self._pending and not self._paused and not self._stopped and self._retry_timer is None:
                     self._schedule_debounce()
             self._notify()
