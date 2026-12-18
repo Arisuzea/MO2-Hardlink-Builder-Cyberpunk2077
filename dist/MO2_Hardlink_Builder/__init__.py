@@ -7,7 +7,7 @@ from .fallback_tools import (
     FallbackSettingsTool,
 )
 
-PLUGIN_VERSION = (6, 4, 1)
+PLUGIN_VERSION = (6, 4, 2)
 PLUGIN_VERSION_TEXT = ".".join(map(str, PLUGIN_VERSION))
 
 
@@ -60,6 +60,9 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
         return True
 
     def requirements(self) -> list:
+        return []
+
+    def settings(self) -> list:
         return []
 
     def _on_ui_initialized(self, main_window):
