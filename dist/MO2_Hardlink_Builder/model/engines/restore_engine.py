@@ -75,6 +75,14 @@ def identity_matches(target: Path, info: dict) -> bool:
         return False
 
 
+def remove_redundant_game_link(game_link: Path, overwrite_file: Path) -> bool:
+    """Unlink the game link only when it still shares overwrite's file identity."""
+    if not overwrite_file.is_file() or not is_same_file(game_link, overwrite_file):
+        return False
+    remove_file(game_link)
+    return True
+
+
 class RestoreEngine:
     def __init__(self, game_root, overwrite_dir, state_dir, harvest_filter, log_fn=None):
         self.game_root = Path(game_root)
@@ -105,6 +113,7 @@ class RestoreEngine:
             "harvest_skipped": False,
             "captured_runtime": [],
             "samefile_skipped": [],
+            "samefile_removed": [],
             "sweep_skipped": None,
             "baselineStale": None,
             "sweep_failures": [],
@@ -112,7 +121,7 @@ class RestoreEngine:
         }
         reports_dir = self.state_dir / "reports"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        recovery_root = reports_dir / f"recovery-{stamp}"
+        recovery_root = reports_dir / f"overwrite-conflicts-{stamp}"
         deploy_parent_dirs = set()
 
         def remember_parents(target: Path):
@@ -143,7 +152,11 @@ class RestoreEngine:
                         target, self.overwrite_dir / rel_target, recovery_root, rel_target
                     )
                     if action == "samefile":
-                        result["samefile_skipped"].append(key)
+                        if remove_redundant_game_link(target, self.overwrite_dir / rel_target):
+                            result["samefile_removed"].append(key)
+                            remember_parents(target)
+                        else:
+                            result["samefile_skipped"].append(key)
                     else:
                         result["captured_runtime"].append(key)
                         remember_parents(target)
@@ -224,7 +237,10 @@ class RestoreEngine:
                 result["harvested"] += 1
                 result["moved_to_overwrite"] += 1
             elif action == "samefile":
-                result["samefile_skipped"].append(key)
+                if remove_redundant_game_link(src, dst):
+                    result["samefile_removed"].append(key)
+                else:
+                    result["samefile_skipped"].append(key)
             else:
                 result["overwrite_conflicts"].append(rel)
 

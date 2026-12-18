@@ -260,7 +260,7 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual((self.f.overwrite / "r6/storages/Conflict.json").read_text(encoding="utf-8"), "existing")
         self.assertFalse((self.f.game / "r6/storages/Conflict.json").exists())
         self.assertTrue(result["overwrite_conflicts"])
-        recovery_files = list((self.f.state / "reports").glob("recovery-*/r6/storages/Conflict.json"))
+        recovery_files = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/storages/Conflict.json"))
         self.assertTrue(recovery_files)
         self.assertEqual(recovery_files[0].read_text(encoding="utf-8"), "incoming")
 

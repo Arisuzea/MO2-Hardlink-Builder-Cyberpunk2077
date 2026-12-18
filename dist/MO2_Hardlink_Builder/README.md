@@ -57,8 +57,9 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   is blocked while deployed and writes atomically when the state is Clean.
 - Restore sweeps `current_game_files - clean_baseline - deploy_manifest` into
   `overwrite/` with collision safety: existing different files are kept and
-  the incoming file is moved under `reports/recovery-<stamp>/`; `samefile`
-  collisions are skipped and flagged. Dirty deployed targets from atomic
+  the incoming file is moved under `reports/overwrite-conflicts-<stamp>/`;
+  `samefile` collisions remove the redundant game link after re-verifying
+  identity, keeping `overwrite/` intact. Dirty deployed targets from atomic
   saves are captured to `overwrite/` before restoring vanilla backups.
   Only directories absent from the baseline are pruned.
 - A missing or stale baseline skips the sweep with an inline warning. The

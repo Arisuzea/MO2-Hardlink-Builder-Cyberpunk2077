@@ -515,6 +515,8 @@ def build_result_summary(
     retained_backups = _safe_list(payload.get("retained_backups"))
     harvest_skipped = bool(payload.get("harvest_skipped"))
     captured_runtime = _safe_list(payload.get("captured_runtime"))
+    samefile_removed = _safe_list(payload.get("samefile_removed"))
+    samefile_skipped = _safe_list(payload.get("samefile_skipped"))
     sweep_failures = _safe_list(payload.get("sweep_failures"))
     sweep_skipped = payload.get("sweep_skipped")
     rows = (
@@ -528,8 +530,8 @@ def build_result_summary(
         ("Generated files removed", format_int(generated_removed)),
         ("Generated files saved", format_int(generated_saved)),
         ("Empty folders removed", format_int(removed_dirs)),
-        ("Skipped noise items", format_int(ignored)),
-        ("Protected items skipped", format_int(whitelisted)),
+        ("Same-file links cleared", format_int(len(samefile_removed))),
+        ("Same-file links skipped", format_int(len(samefile_skipped))),
         ("Identity conflicts", format_int(len(identity_conflicts))),
         ("Overwrite conflicts", format_int(len(overwrite_conflicts))),
         ("Retained backups", format_int(len(retained_backups))),

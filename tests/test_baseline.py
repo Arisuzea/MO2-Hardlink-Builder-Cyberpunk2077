@@ -176,7 +176,7 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual((self.f.overwrite / "r6/conflict.txt").read_text(encoding="utf-8"), "existing")
         conflicts = result["overwrite_conflicts"]
         self.assertIn("r6/conflict.txt", conflicts)
-        recovered = list((self.f.state / "reports").glob("recovery-*/r6/conflict.txt"))
+        recovered = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/conflict.txt"))
         self.assertTrue(recovered)
         self.assertEqual(recovered[0].read_text(encoding="utf-8"), "incoming")
         self.assertFalse((self.f.game / "r6/conflict.txt").exists())
@@ -206,6 +206,21 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(result["removes"], 1)
         self.assertFalse((self.f.game / "r6/logs/runtime.log").exists())
         self.assertNotIn("r6/logs/runtime.log", engine.read_manifest()["entries"])
+
+    def test_restore_samefile_removes_redundant_game_link_and_keeps_overwrite(self):
+        engine = self.f.engine()
+        engine.deploy()
+        game_file = self.f.game / "r6/same.txt"
+        over_file = self.f.overwrite / "r6/same.txt"
+        self.f.write_game("r6/same.txt", "same")
+        over_file.parent.mkdir(parents=True, exist_ok=True)
+        os.link(game_file, over_file)
+        result = engine.restore()
+        self.assertIn("r6/same.txt", result["samefile_removed"])
+        self.assertNotIn("r6/same.txt", result["samefile_skipped"])
+        self.assertFalse(game_file.exists())
+        self.assertTrue(over_file.is_file())
+        self.assertEqual(over_file.read_text(encoding="utf-8"), "same")
 
     def test_samefile_collision_skips_without_destroying_links(self):
         engine = self.f.engine()
