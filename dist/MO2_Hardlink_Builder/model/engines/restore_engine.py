@@ -6,7 +6,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from .path_utils import ensure_long_path
+from .path_utils import ensure_long_path, is_same_file
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
 
@@ -42,6 +42,32 @@ def remove_file(path: Path) -> None:
         pass
 
 
+def identity_matches(target: Path, info: dict) -> bool:
+    try:
+        st = os.stat(ensure_long_path(target))
+    except OSError:
+        return False
+    inode = info.get("inode")
+    if inode:
+        if int(st.st_ino) != int(inode):
+            return False
+        dev = info.get("dev")
+        if dev is not None and int(st.st_dev) != int(dev):
+            return False
+        return True
+    source = Path(info.get("source", ""))
+    try:
+        src_st = os.stat(ensure_long_path(source))
+    except OSError:
+        return False
+    if st.st_ino == src_st.st_ino or is_same_file(target, source):
+        return True
+    try:
+        return st.st_size == info.get("size") and sha256_file(target) == sha256_file(source)
+    except OSError:
+        return False
+
+
 def is_whitelisted(rel_lower: str) -> bool:
     rel = rel_lower.lower()
     return (
@@ -60,29 +86,7 @@ class RestoreEngine:
         self.log = log_fn or (lambda _msg: None)
 
     def _identity_matches(self, target: Path, info: dict) -> bool:
-        try:
-            st = os.stat(ensure_long_path(target))
-        except OSError:
-            return False
-        inode = info.get("inode")
-        if inode:
-            if int(st.st_ino) != int(inode):
-                return False
-            dev = info.get("dev")
-            if dev is not None and int(st.st_dev) != int(dev):
-                return False
-            return True
-        source = Path(info.get("source", ""))
-        try:
-            src_st = os.stat(ensure_long_path(source))
-        except OSError:
-            return False
-        if st.st_ino == src_st.st_ino:
-            return True
-        try:
-            return st.st_size == info.get("size") and sha256_file(target) == sha256_file(source)
-        except OSError:
-            return False
+        return identity_matches(target, info)
 
     def execute(self, data: dict) -> dict:
         entries = data.get("entries", {})

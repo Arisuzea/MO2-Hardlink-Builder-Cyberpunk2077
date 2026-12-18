@@ -179,6 +179,29 @@ class UiFormatTests(unittest.TestCase):
         error = ui_format.build_toolbar_state("Error", "Main", r"D:\Game", 0)
         self.assertEqual(error.primary_action, "inspect")
 
+    def test_redeploy_toolbar_and_summary(self):
+        deployed = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 12)
+        self.assertTrue(deployed.redeploy_enabled)
+        dirty = ui_format.build_toolbar_state("Dirty", "Main", r"D:\Game", 12)
+        self.assertTrue(dirty.redeploy_enabled)
+        clean = ui_format.build_toolbar_state("Clean", "Main", r"D:\Game", 0)
+        self.assertFalse(clean.redeploy_enabled)
+        pending = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 12, pending_count=3)
+        self.assertEqual(pending.status_text, "Hardlink: 3 changes pending - Redeploy")
+        summary = ui_format.build_result_summary(
+            "reconcile",
+            {"state": "Deployed", "adds": 1, "replaces": 2, "repairs": 3, "removes": 4, "noops": 5,
+             "backups": 1, "generated": 1, "conflicts": [], "recovered": ["r6/a.reds"]},
+            1.5, "Main", r"D:\Game", "Dirty", "Deployed",
+        )
+        rows = dict(summary.rows)
+        self.assertEqual(summary.title, "Redeploy Complete")
+        self.assertEqual(rows["Added"], "1")
+        self.assertEqual(rows["Repaired links"], "3")
+        self.assertEqual(rows["No-op"], "5")
+        self.assertIn("r6/a.reds", summary.details)
+        self.assertNotIn("{'", summary.details)
+
     def test_report_payload_and_error_cleaning(self):
         payload = ui_format.build_report_payload(
             "deploy", True, 1.25, "Main", r"D:\Game", "Clean", "Deployed",

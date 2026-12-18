@@ -35,6 +35,7 @@ class ToolbarState:
     status_text: str
     warning: bool
     launch_enabled: bool
+    redeploy_enabled: bool = False
 
 
 def format_int(value: Any) -> str:
@@ -410,6 +411,57 @@ def build_result_summary(
     state_after: str = "",
 ) -> ResultModel:
     payload = _safe_dict(result)
+    if operation == "reconcile":
+        final_state = str(payload.get("state") or state_after or "Deployed")
+        adds = int(payload.get("adds", 0) or 0)
+        replaces = int(payload.get("replaces", 0) or 0)
+        repairs = int(payload.get("repairs", 0) or 0)
+        removes = int(payload.get("removes", 0) or 0)
+        noops = int(payload.get("noops", 0) or 0)
+        backups = int(payload.get("backups", 0) or 0)
+        generated = int(payload.get("generated", 0) or 0)
+        conflicts = _safe_list(payload.get("conflicts"))
+        recovered = _safe_list(payload.get("recovered"))
+        rows = (
+            ("Operation", "Redeploy"),
+            ("Result", final_state),
+            ("Profile", str(profile_name)),
+            ("Game root", str(game_root)),
+            ("Added", format_int(adds)),
+            ("Replaced", format_int(replaces)),
+            ("Repaired links", format_int(repairs)),
+            ("Removed", format_int(removes)),
+            ("No-op", format_int(noops)),
+            ("New backups", format_int(backups)),
+            ("Generated files", format_int(generated)),
+            ("Conflicts", format_int(len(conflicts))),
+            ("Elapsed", format_duration(elapsed_seconds)),
+        )
+        warnings: List[str] = []
+        if conflicts:
+            warnings.append(f"{format_int(len(conflicts))} file(s) could not be reconciled and were left in place.")
+        lines = [
+            "Redeploy Result Details",
+            f"State before: {state_before}",
+            f"State after: {final_state}",
+            f"Added: {format_int(adds)}",
+            f"Replaced: {format_int(replaces)}",
+            f"Repaired links: {format_int(repairs)}",
+            f"Removed: {format_int(removes)}",
+            f"No-op: {format_int(noops)}",
+            f"New backups: {format_int(backups)}",
+            f"Generated files: {format_int(generated)}",
+            f"Elapsed: {format_duration(elapsed_seconds)}",
+        ]
+        _conflict_paths(lines, "Conflicts", conflicts)
+        _conflict_paths(lines, "Recovered targets", recovered)
+        return ResultModel(
+            title="Redeploy Complete",
+            subtitle="Only the files that differed from the deployed manifest were updated.",
+            rows=rows,
+            warnings=tuple(warnings),
+            details="\n".join(lines),
+        )
     operation_name = "deploy" if operation == "deploy" else "restore"
     if operation_name == "deploy":
         placed = int(payload.get("placed", 0) or 0)
@@ -523,10 +575,12 @@ def build_toolbar_state(
     profile_name: str,
     game_root: Any,
     deployed_count: int = 0,
+    pending_count: int = 0,
 ) -> ToolbarState:
     state = str(state or "Clean")
     profile = str(profile_name or "")
     root = str(game_root or "")
+    pending = int(pending_count or 0)
     if state == "Clean":
         return ToolbarState(
             state=state,
@@ -539,7 +593,10 @@ def build_toolbar_state(
         )
     if state == "Deployed":
         count = int(deployed_count or 0)
-        status_text = f"Hardlink: Deployed ({format_int(count)} files)" if count else "Hardlink: Deployed"
+        if pending:
+            status_text = f"Hardlink: {format_int(pending)} changes pending - Redeploy"
+        else:
+            status_text = f"Hardlink: Deployed ({format_int(count)} files)" if count else "Hardlink: Deployed"
         return ToolbarState(
             state=state,
             primary_label="Restore",
@@ -548,16 +605,19 @@ def build_toolbar_state(
             status_text=status_text,
             warning=False,
             launch_enabled=True,
+            redeploy_enabled=True,
         )
     if state == "Dirty":
+        status_text = f"Hardlink: {format_int(pending)} changes pending - Redeploy" if pending else "Hardlink: Dirty"
         return ToolbarState(
             state=state,
             primary_label="Restore",
             primary_action="restore",
             primary_tooltip=f"State Dirty: inspect the last report or Restore {root}",
-            status_text="Hardlink: Dirty",
+            status_text=status_text,
             warning=True,
             launch_enabled=False,
+            redeploy_enabled=True,
         )
     if state == "Interrupted":
         return ToolbarState(

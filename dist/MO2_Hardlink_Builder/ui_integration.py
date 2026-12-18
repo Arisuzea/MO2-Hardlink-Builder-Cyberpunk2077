@@ -105,6 +105,7 @@ class HardlinkController:
         self._installed = False
         self._toolbar_installed = False
         self._toolbar_button = None
+        self._redeploy_button = None
         self._menu = None
         self._actions: Dict[str, QAction] = {}
         self._status_label = None
@@ -258,6 +259,7 @@ class HardlinkController:
         menu = QMenu(button)
         menu.setObjectName("cyberpunkHardlinkMenu")
         specs = (
+            ("redeploy", "Redeploy Changed Files", self._on_redeploy_clicked),
             ("dry_run", "Dry Run Preview", self.open_dry_run_preview),
             ("open_state", "Open State Folder", self.open_state_folder),
             ("open_game", "Open Game Root", self.open_game_root),
@@ -275,6 +277,16 @@ class HardlinkController:
         button.setMenu(menu)
         button.clicked.connect(self._on_primary_clicked)
 
+        redeploy = QToolButton(toolbar)
+        redeploy.setObjectName("cyberpunkHardlinkRedeployButton")
+        redeploy.setAutoRaise(True)
+        redeploy.setToolButtonStyle(TOOL_BUTTON_TEXT_BESIDE_ICON)
+        redeploy.setIconSize(toolbar.iconSize())
+        redeploy.setText("Redeploy")
+        redeploy.setIcon(QIcon(str(self._icons_dir() / "deploy.png")))
+        redeploy.setToolTip("Apply only the changed files to the current deployment")
+        redeploy.clicked.connect(self._on_redeploy_clicked)
+
         anchor = None
         for action in toolbar.actions():
             if action.objectName() == "actionSettings":
@@ -287,10 +299,13 @@ class HardlinkController:
                     break
         if anchor is not None:
             toolbar.insertWidget(anchor, button)
+            toolbar.insertWidget(anchor, redeploy)
         else:
             toolbar.addWidget(button)
+            toolbar.addWidget(redeploy)
 
         self._toolbar_button = button
+        self._redeploy_button = redeploy
         self._menu = menu
         return True
 
@@ -339,6 +354,9 @@ class HardlinkController:
             if self._menu is not None:
                 self._menu.setEnabled(not self._busy)
 
+        if self._redeploy_button is not None:
+            self._redeploy_button.setEnabled((not self._busy) and model.redeploy_enabled)
+
         for key, action in self._actions.items():
             enabled = not self._busy
             if key == "launch":
@@ -372,6 +390,13 @@ class HardlinkController:
             self.open_restore_preview()
         elif action == "inspect":
             self.open_last_report()
+
+    def _on_redeploy_clicked(self) -> None:
+        if self._busy:
+            return
+        if self._toolbar_state.state not in ("Deployed", "Dirty"):
+            return
+        self._start_reconcile()
 
     def schedule_refresh(self) -> None:
         if self.main_window is None:
@@ -511,6 +536,26 @@ class HardlinkController:
             context=context,
         )
 
+    def _start_reconcile(self) -> None:
+        if self._busy:
+            return
+        context = self._current_context()
+        if context is None:
+            return
+        tracker = BusyProgressTracker("Reconciling changed files")
+
+        def fn():
+            return build_engine(self.organizer).reconcile()
+
+        self._run_progress(
+            "Redeploy in Progress",
+            fn,
+            tracker,
+            on_success=None,
+            operation="reconcile",
+            context=context,
+        )
+
     def _run_progress(
         self,
         title: str,
@@ -590,7 +635,7 @@ class HardlinkController:
         self._context_at_start = None
         self._busy = False
 
-        if operation in ("deploy", "restore") and context is not None:
+        if operation in ("deploy", "restore", "reconcile") and context is not None:
             state_after = ""
             try:
                 state_after, _ = self._read_state(context.state_dir)
@@ -623,9 +668,10 @@ class HardlinkController:
                 )
                 dialog.exec()
             else:
+                title = "Redeploy" if operation == "reconcile" else operation.title()
                 QMessageBox.critical(
                     self.main_window,
-                    f"{operation.title()} Failed",
+                    f"{title} Failed",
                     f"{clean_error_message(message)}\n\n"
                     "The operation report was saved in the state folder.",
                 )

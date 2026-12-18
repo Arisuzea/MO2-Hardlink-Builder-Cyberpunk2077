@@ -7,7 +7,7 @@ from .fallback_tools import (
     FallbackSettingsTool,
 )
 
-PLUGIN_VERSION = (6, 2, 0)
+PLUGIN_VERSION = (6, 3, 0)
 PLUGIN_VERSION_TEXT = ".".join(map(str, PLUGIN_VERSION))
 
 

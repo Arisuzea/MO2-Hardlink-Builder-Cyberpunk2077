@@ -5,7 +5,7 @@ import stat as stat_module
 from pathlib import Path
 
 from ..state import now_iso
-from .path_utils import ensure_long_path
+from .path_utils import ensure_long_path, normalize_key
 
 ALLOWED_TOP_LEVEL = frozenset({"archive", "bin", "engine", "mods", "r6", "red4ext", "tools"})
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -57,6 +57,36 @@ def classify_mutable(rel_lower: str):
     return None
 
 
+def map_relative(parts, file_name, harvest_filter):
+    """Map one mod-relative file to (preferredPath, key, skip_reason)."""
+    parts = list(parts)
+    reason = _skip_reason(parts, file_name, harvest_filter)
+    if reason:
+        return None, None, reason
+    mapped_parts, reason = _map_parts(parts)
+    if mapped_parts is None:
+        return None, None, reason
+    target = "/".join(mapped_parts)
+    key = normalize_key(target)
+    if key == GENERATED_MODLIST:
+        return None, None, "generated_source"
+    if harvest_filter.is_path_excluded(key):
+        return None, None, "noise"
+    return target, key, None
+
+
+def iter_mod_target_keys(mod_dir, harvest_filter):
+    """Yield normalized target keys for files inside one mod folder."""
+    mod_dir = Path(mod_dir)
+    for root, dirs, files in os.walk(mod_dir, followlinks=False):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+        for file_name in files:
+            rel = (Path(root) / file_name).relative_to(mod_dir)
+            _target, key, _reason = map_relative(rel.parts, file_name, harvest_filter)
+            if key:
+                yield key
+
+
 def scan_profile(mods_dir, overwrite_dir, profile_dir, active_mods, harvest_filter):
     mods_dir = Path(mods_dir)
     overwrite_dir = Path(overwrite_dir)
@@ -85,23 +115,11 @@ def scan_profile(mods_dir, overwrite_dir, profile_dir, active_mods, harvest_filt
                 for file_name in files:
                     full = Path(root) / file_name
                     rel = full.relative_to(folder)
-                    parts = rel.parts
-                    reason = _skip_reason(parts, file_name, harvest_filter)
+                    target, key, reason = map_relative(rel.parts, file_name, harvest_filter)
                     if reason:
+                        if reason == "generated_source":
+                            skipped_generated_sources += 1
                         skip(reason)
-                        continue
-                    mapped_parts, reason = _map_parts(parts)
-                    if mapped_parts is None:
-                        skip(reason)
-                        continue
-                    target = "/".join(mapped_parts)
-                    key = target.lower()
-                    if key == GENERATED_MODLIST:
-                        skipped_generated_sources += 1
-                        skip("generated_source")
-                        continue
-                    if harvest_filter.is_path_excluded(key):
-                        skip("noise")
                         continue
                     try:
                         st = os.stat(ensure_long_path(full))

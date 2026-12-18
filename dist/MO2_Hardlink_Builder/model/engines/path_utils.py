@@ -14,6 +14,18 @@ def ensure_long_path(path) -> str:
     return "\\\\?\\" + text
 
 
+def normalize_key(rel_path) -> str:
+    """Canonical game-relative key: forward slashes, no edges, lowercase."""
+    return str(rel_path).replace("\\", "/").strip("/").lower()
+
+
+def is_same_file(a, b) -> bool:
+    try:
+        return os.path.samefile(ensure_long_path(a), ensure_long_path(b))
+    except OSError:
+        return False
+
+
 def clean_path_for_display(path) -> str:
     text = str(path)
     if text.startswith("\\\\?\\UNC\\"):
