@@ -1,0 +1,22 @@
+# Harvest filters
+#
+# Matching files and folders are skipped during harvest and redeployment.
+# Add one case-insensitive pattern per line here or in the Harvest Filter tab.
+# Lines beginning with "#" are comments.
+#
+#   *.tmp            matches a file or folder name at any depth
+#   backup/          matches a folder and everything inside it
+#   Data/SKSE/*.tmp  matches a path relative to the standalone root
+#   /notes.txt       matches only at the standalone root
+#   "*" and "?" stay within a path segment, while "**" can cross folders.
+#
+# Built-in exclusions always apply:
+#   standalone_generated_files/, standalone_metadata/, standalone_bridge/,
+#   .deployment_state, _wrapper_state.json, _wrapper_state.json.tmp,
+#   how to launch.txt, steam_appid.txt, wrapper_log.txt, crash_log_*.txt, _*_original.exe,
+#   *_launcher_src.cs, *.bat, *.pdb, *.log, *.dmp
+
+# --- Custom rules (managed by the Harvest Filter tab) ---
+# Examples (remove the leading "#" to enable):
+# Data/backup/
+# Data/SKSE/Plugins/StorageUtilData/

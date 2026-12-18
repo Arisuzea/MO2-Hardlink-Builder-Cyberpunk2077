@@ -1,0 +1,671 @@
+"""Pure, testable formatting for Hardlink Deploy previews and reports."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+
+@dataclass(frozen=True)
+class PreviewModel:
+    title: str
+    subtitle: str
+    rows: Tuple[Tuple[str, str], ...]
+    warnings: Tuple[str, ...]
+    details: str
+    confirm_label: Optional[str]
+    can_confirm: bool
+    mode: str
+
+
+@dataclass(frozen=True)
+class ResultModel:
+    title: str
+    subtitle: str
+    rows: Tuple[Tuple[str, str], ...]
+    warnings: Tuple[str, ...]
+    details: str
+
+
+@dataclass(frozen=True)
+class ToolbarState:
+    state: str
+    primary_label: str
+    primary_action: str
+    primary_tooltip: str
+    status_text: str
+    warning: bool
+    launch_enabled: bool
+
+
+def format_int(value: Any) -> str:
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+def format_bytes(value: Any) -> str:
+    try:
+        size = float(int(value))
+    except (TypeError, ValueError):
+        return "0 B"
+    units = ("B", "KiB", "MiB", "GiB", "TiB")
+    index = 0
+    while abs(size) >= 1024.0 and index < len(units) - 1:
+        size /= 1024.0
+        index += 1
+    if index == 0:
+        return f"{int(size)} B"
+    return f"{size:.1f} {units[index]}"
+
+
+def _count_phrase(value: Any, singular: str, plural: Optional[str] = None) -> str:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    word = singular if number == 1 else (plural or singular + "s")
+    return f"{format_int(number)} {word}"
+
+
+def format_duration(seconds: Any) -> str:
+    try:
+        value = max(0.0, float(seconds))
+    except (TypeError, ValueError):
+        value = 0.0
+    if value < 60:
+        return f"{value:.1f}s"
+    minutes, remainder = divmod(int(round(value)), 60)
+    return f"{minutes}m {remainder}s"
+
+
+def _safe_list(value: Any) -> List[Any]:
+    return list(value) if isinstance(value, (list, tuple, set)) else []
+
+
+def _safe_dict(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _format_count_map(title: str, data: Any, singular: str = "source") -> List[str]:
+    mapping = _safe_dict(data)
+    if not mapping:
+        return []
+    lines = [f"{title}:"]
+    for name in sorted(mapping):
+        item = mapping[name]
+        if isinstance(item, dict):
+            count = int(item.get("count", 0) or 0)
+            byte_count = int(item.get("bytes", 0) or 0)
+            lines.append(f"  {name}: {format_int(count)} files ({format_bytes(byte_count)})")
+        else:
+            lines.append(f"  {name}: {format_int(item)}")
+    return lines
+
+
+def _format_simple_counts(title: str, data: Any) -> List[str]:
+    mapping = _safe_dict(data)
+    if not mapping:
+        return []
+    lines = [f"{title}:"]
+    for name in sorted(mapping):
+        lines.append(f"  {name}: {format_int(mapping[name])}")
+    return lines
+
+
+def _entry_path(key: str, info: Any) -> str:
+    if isinstance(info, dict):
+        return str(info.get("preferredPath") or info.get("preferred_path") or key)
+    return str(key)
+
+
+def _plan_entries(plan: Dict[str, Any]) -> Dict[str, Any]:
+    return _safe_dict(plan.get("entries"))
+
+
+def _plan_backups(plan: Dict[str, Any]) -> Dict[str, Any]:
+    return _safe_dict(plan.get("backups"))
+
+
+def _plan_generated(plan: Dict[str, Any]) -> Dict[str, Any]:
+    return _safe_dict(plan.get("generated"))
+
+
+def _plan_details(
+    plan: Dict[str, Any],
+    profile_name: str,
+    game_root: Any,
+    state: str,
+    dry_run: bool,
+) -> str:
+    stats = _safe_dict(plan.get("stats"))
+    entries = _plan_entries(plan)
+    backups = _plan_backups(plan)
+    generated = _plan_generated(plan)
+    blockers = [str(item) for item in _safe_list(plan.get("blockers"))]
+    skipped_identical = [str(item) for item in _safe_list(plan.get("skipped_identical"))]
+    lines: List[str] = [
+        "Dry Run Plan Details" if dry_run else "Deployment Plan Details",
+        f"Profile: {profile_name}",
+        f"Game root: {game_root}",
+        f"Current state: {state}",
+        "",
+        f"Winning paths: {format_int(stats.get('winning_paths', len(entries)))}",
+        f"Total source size: {format_bytes(stats.get('total_bytes', 0))}",
+        f"Hardlinks to create: {format_int(stats.get('hardlinks', len(entries)))}",
+        f"Generated files: {format_int(stats.get('generated_count', len(generated)))}",
+        f"Vanilla backups: {format_int(stats.get('backups', len(backups)))} ({format_bytes(stats.get('backup_bytes', 0))})",
+        f"Overlap paths: {format_int(stats.get('conflicts', 0))}",
+        f"Identical targets skipped: {format_int(stats.get('collisions_identical', 0))}",
+        f"Already linked targets: {format_int(stats.get('already_linked', 0))}",
+        f"Missing mod folders: {format_int(stats.get('missing_mods', 0))}",
+        f"Scanned generated sources skipped: {format_int(stats.get('skipped_generated_sources', 0))}",
+    ]
+    mutable_lines = _format_count_map("Mutable file categories", stats.get("mutable"))
+    if mutable_lines:
+        lines.extend(["", *mutable_lines])
+    filtered_lines = _format_simple_counts("Filtered sources", stats.get("filtered"))
+    if filtered_lines:
+        lines.extend(["", *filtered_lines])
+    scan_failures = _safe_dict(stats.get("scan_failures"))
+    if scan_failures:
+        lines.append("")
+        lines.append("Scan failures:")
+        for mod_name in sorted(scan_failures):
+            for failure in _safe_list(scan_failures[mod_name]):
+                lines.append(f"  {mod_name}: {failure}")
+    if blockers:
+        lines.extend(["", "Blockers:"])
+        lines.extend(f"  {item}" for item in blockers)
+    if backups:
+        lines.extend(["", f"Vanilla backup targets ({format_int(len(backups))}):"])
+        for key in backups:
+            info = _safe_dict(backups[key])
+            target = _entry_path(key, info)
+            backup_path = str(info.get("backupPath") or f"backups/{key}")
+            lines.append(f"  {target} -> {backup_path}")
+    if generated:
+        lines.extend(["", f"Generated outputs ({format_int(len(generated))}):"])
+        for key in generated:
+            info = _safe_dict(generated[key])
+            lines.append(
+                f"  {_entry_path(key, info)} ({format_bytes(info.get('size', 0))}, "
+                f"sha256 {str(info.get('sha256', ''))[:12]})"
+            )
+    lines.extend(["", f"Deploy paths ({format_int(len(entries))}):"])
+    for key in entries:
+        info = _safe_dict(entries[key])
+        target = _entry_path(key, info)
+        source = str(info.get("source", ""))
+        lines.append(f"  {target} <- {source}")
+    if skipped_identical:
+        lines.extend(["", f"Identical targets skipped ({format_int(len(skipped_identical))}):"])
+        for key in skipped_identical:
+            lines.append(f"  {key}")
+    return "\n".join(lines)
+
+
+def build_deploy_preview(
+    plan: Dict[str, Any],
+    profile_name: str,
+    game_root: Any,
+    state: str = "Clean",
+    dry_run: bool = False,
+) -> PreviewModel:
+    plan = _safe_dict(plan)
+    stats = _safe_dict(plan.get("stats"))
+    entries = _plan_entries(plan)
+    backups = _plan_backups(plan)
+    generated = _plan_generated(plan)
+    blockers = [str(item) for item in _safe_list(plan.get("blockers"))]
+
+    real_mods = int(stats.get("real_mods", 0) or 0)
+    separators = int(stats.get("separators", 0) or 0)
+    hardlinks = int(stats.get("hardlinks", len(entries)) or 0)
+    fallback_planned = int(stats.get("fallback_copies", 0) or 0)
+    backups_count = int(stats.get("backups", len(backups)) or 0)
+    backup_bytes = int(stats.get("backup_bytes", 0) or 0)
+    generated_count = int(stats.get("generated_count", len(generated)) or 0)
+    conflicts = int(stats.get("conflicts", 0) or 0)
+    identical = int(stats.get("collisions_identical", 0) or 0)
+    overlap_backups = int(stats.get("collisions_backup", 0) or 0)
+    missing_mods = int(stats.get("missing_mods", 0) or 0)
+    scan_failures = _safe_dict(stats.get("scan_failures"))
+    generated_names = sorted(Path(str(key)).name for key in generated)
+    generated_text = format_int(generated_count)
+    if generated_names:
+        generated_text += " (" + ", ".join(generated_names) + ")"
+
+    if fallback_planned:
+        fallback_text = f"{format_int(fallback_planned)} planned copies"
+    else:
+        fallback_text = "0 planned; copies are created only if a hardlink fails"
+
+    rows = (
+        ("Profile", str(profile_name)),
+        ("State", str(state)),
+        ("Game root", str(game_root)),
+        ("Active mods", f"{format_int(real_mods)} real mods, {format_int(separators)} separators"),
+        ("Winning paths", format_int(stats.get("winning_paths", len(entries)))),
+        ("Hardlinks to create", format_int(hardlinks)),
+        ("Fallback copies", fallback_text),
+        ("Vanilla files to back up", f"{format_int(backups_count)} ({format_bytes(backup_bytes)})"),
+        ("Generated files", generated_text),
+        ("Conflict summary", (
+            f"{_count_phrase(conflicts, 'overlapping path')} resolved by priority; "
+            f"{_count_phrase(identical, 'identical target')} skipped; "
+            f"{_count_phrase(overlap_backups, 'vanilla backup')} from overlaps"
+        )),
+    )
+
+    warnings: List[str] = []
+    warnings.extend(f"Blocked: {item}" for item in blockers)
+    if missing_mods:
+        warnings.append(f"{format_int(missing_mods)} active mod folder(s) are missing; see details.")
+    if scan_failures:
+        warnings.append("Some mod folders could not be fully scanned; see details.")
+    if state in ("Deployed", "Dirty"):
+        warnings.append("An existing deployment is present. Deploy will restore it before deploying again.")
+    if state in ("Interrupted", "Restoring"):
+        warnings.append("The previous operation is incomplete. Restore before deploying again.")
+
+    title = "Dry Run Preview" if dry_run else "Deploy Preview"
+    subtitle = (
+        "Read-only preview. Nothing has been written to the game root."
+        if dry_run
+        else "Review the deployment plan before writing hardlinks into the game root."
+    )
+    confirm_label = "Proceed to Deploy" if dry_run else "Deploy"
+    if blockers or state in ("Interrupted", "Restoring"):
+        can_confirm = False
+    else:
+        can_confirm = True
+    return PreviewModel(
+        title=title,
+        subtitle=subtitle,
+        rows=rows,
+        warnings=tuple(warnings),
+        details=_plan_details(plan, profile_name, game_root, state, dry_run),
+        confirm_label=confirm_label,
+        can_confirm=can_confirm,
+        mode="dry_run" if dry_run else "deploy",
+    )
+
+
+def build_dry_run_preview(
+    plan: Dict[str, Any],
+    profile_name: str,
+    game_root: Any,
+    state: str = "Clean",
+) -> PreviewModel:
+    return build_deploy_preview(plan, profile_name, game_root, state, dry_run=True)
+
+
+def _restore_details(
+    data: Dict[str, Any],
+    profile_name: str,
+    game_root: Any,
+    state: str,
+    harvest_filter_path: Optional[Any] = None,
+) -> str:
+    entries = _safe_dict(data.get("entries"))
+    backups = _safe_dict(data.get("backups"))
+    generated = _safe_dict(data.get("generated"))
+    lines: List[str] = [
+        "Restore Plan Details",
+        f"Profile: {profile_name}",
+        f"Game root: {game_root}",
+        f"Current state: {state}",
+        "",
+        f"Deployed files to remove: {format_int(len(entries))}",
+        f"Vanilla backups to restore: {format_int(len(backups))}",
+        f"Generated files to remove: {format_int(len(generated))}",
+        "Harvest behavior: files absent from snapshot.txt are moved to overwrite unless noise, protected, or conflicting.",
+    ]
+    if harvest_filter_path:
+        lines.append(f"Harvest filter file: {harvest_filter_path}")
+    lines.extend(["", f"Deployed paths to remove ({format_int(len(entries))}):"])
+    for key in entries:
+        info = _safe_dict(entries[key])
+        lines.append(f"  {_entry_path(key, info)}")
+    lines.extend(["", f"Vanilla backups to restore ({format_int(len(backups))}):"])
+    for key in backups:
+        info = _safe_dict(backups[key])
+        lines.append(f"  {_entry_path(key, info)}")
+    lines.extend(["", f"Generated files to remove ({format_int(len(generated))}):"])
+    for key in generated:
+        info = _safe_dict(generated[key])
+        lines.append(f"  {_entry_path(key, info)}")
+    return "\n".join(lines)
+
+
+def build_restore_preview(
+    data: Optional[Dict[str, Any]],
+    profile_name: str,
+    game_root: Any,
+    state: str = "Clean",
+    harvest_filter_path: Optional[Any] = None,
+) -> PreviewModel:
+    if not isinstance(data, dict) or not data:
+        return PreviewModel(
+            title="Restore Preview",
+            subtitle="Nothing is deployed for this profile.",
+            rows=(
+                ("Profile", str(profile_name)),
+                ("State", str(state)),
+                ("Game root", str(game_root)),
+            ),
+            warnings=(),
+            details="",
+            confirm_label=None,
+            can_confirm=False,
+            mode="restore",
+        )
+
+    entries = _safe_dict(data.get("entries"))
+    backups = _safe_dict(data.get("backups"))
+    generated = _safe_dict(data.get("generated"))
+    rows = (
+        ("Profile", str(profile_name)),
+        ("State", str(state)),
+        ("Game root", str(game_root)),
+        ("Deployed files to remove", format_int(len(entries))),
+        ("Vanilla backups to restore", format_int(len(backups))),
+        ("Generated files to remove", format_int(len(generated))),
+        ("New runtime files", "Harvested into overwrite/ after snapshot comparison"),
+        ("Skipped and filtered", "Logs, noise patterns, protected vanilla paths, and conflicts are skipped"),
+        ("Identity check", "Files changed inside the game root are left in place and reported"),
+    )
+    warnings: List[str] = []
+    if state == "Interrupted":
+        warnings.append("The previous operation did not complete. Restore will use the journal or manifest to recover.")
+    if state == "Dirty":
+        warnings.append("Profile files or the game executable changed after deployment. Review the preview before restoring.")
+    return PreviewModel(
+        title="Restore Preview",
+        subtitle="Review what Restore will remove, restore, and harvest before changing the game root.",
+        rows=rows,
+        warnings=tuple(warnings),
+        details=_restore_details(data, profile_name, game_root, state, harvest_filter_path),
+        confirm_label="Restore",
+        can_confirm=True,
+        mode="restore",
+    )
+
+
+def _conflict_paths(lines: List[str], title: str, values: Iterable[Any]) -> None:
+    items = [str(value) for value in values]
+    if items:
+        lines.extend(["", f"{title} ({format_int(len(items))}):"])
+        lines.extend(f"  {item}" for item in items)
+
+
+def build_result_summary(
+    operation: str,
+    result: Any,
+    elapsed_seconds: Any,
+    profile_name: str,
+    game_root: Any,
+    state_before: str = "",
+    state_after: str = "",
+) -> ResultModel:
+    payload = _safe_dict(result)
+    operation_name = "deploy" if operation == "deploy" else "restore"
+    if operation_name == "deploy":
+        placed = int(payload.get("placed", 0) or 0)
+        hardlinks = int(payload.get("hardlinks", 0) or 0)
+        fallback = int(payload.get("fallback_copies", 0) or 0)
+        backups = int(payload.get("backups", 0) or 0)
+        generated = int(payload.get("generated", 0) or 0)
+        final_state = str(payload.get("state") or state_after or "Deployed")
+        rows = (
+            ("Operation", "Deploy"),
+            ("Result", final_state),
+            ("Profile", str(profile_name)),
+            ("Game root", str(game_root)),
+            ("Hardlinked", format_int(hardlinks)),
+            ("Fallback copies", format_int(fallback)),
+            ("Vanilla backups", format_int(backups)),
+            ("Generated files", format_int(generated)),
+            ("Total files placed", format_int(placed)),
+            ("Elapsed", format_duration(elapsed_seconds)),
+        )
+        lines = [
+            "Deploy Result Details",
+            f"State before: {state_before}",
+            f"State after: {final_state}",
+            f"Files placed: {format_int(placed)}",
+            f"Hardlinked: {format_int(hardlinks)}",
+            f"Fallback copies: {format_int(fallback)}",
+            f"Vanilla backups: {format_int(backups)}",
+            f"Generated files: {format_int(generated)}",
+            f"Elapsed: {format_duration(elapsed_seconds)}",
+        ]
+        return ResultModel(
+            title="Deploy Complete",
+            subtitle="The active profile is deployed into the game root with hardlinks.",
+            rows=rows,
+            warnings=(),
+            details="\n".join(lines),
+        )
+
+    final_state = str(payload.get("state") or state_after or "Clean")
+    removed = int(payload.get("removed", 0) or 0)
+    restored = int(payload.get("restored", 0) or 0)
+    harvested = int(payload.get("harvested", 0) or 0)
+    generated_removed = int(payload.get("generated_removed", 0) or 0)
+    generated_saved = int(payload.get("generated_saved", 0) or 0)
+    removed_dirs = int(payload.get("removed_dirs", 0) or 0)
+    ignored = int(payload.get("ignored", 0) or 0)
+    whitelisted = int(payload.get("whitelisted", 0) or 0)
+    identity_conflicts = _safe_list(payload.get("identity_conflicts"))
+    overwrite_conflicts = _safe_list(payload.get("overwrite_conflicts"))
+    retained_backups = _safe_list(payload.get("retained_backups"))
+    harvest_skipped = bool(payload.get("harvest_skipped"))
+    rows = (
+        ("Operation", "Restore"),
+        ("Result", final_state),
+        ("Profile", str(profile_name)),
+        ("Game root", str(game_root)),
+        ("Removed deployed files", format_int(removed)),
+        ("Restored vanilla backups", format_int(restored)),
+        ("Harvested to overwrite", format_int(harvested)),
+        ("Generated files removed", format_int(generated_removed)),
+        ("Generated files saved", format_int(generated_saved)),
+        ("Empty folders removed", format_int(removed_dirs)),
+        ("Skipped noise items", format_int(ignored)),
+        ("Protected items skipped", format_int(whitelisted)),
+        ("Identity conflicts", format_int(len(identity_conflicts))),
+        ("Overwrite conflicts", format_int(len(overwrite_conflicts))),
+        ("Retained backups", format_int(len(retained_backups))),
+        ("Elapsed", format_duration(elapsed_seconds)),
+    )
+    warnings: List[str] = []
+    if identity_conflicts:
+        warnings.append(f"{format_int(len(identity_conflicts))} changed file(s) were left in place.")
+    if overwrite_conflicts:
+        warnings.append(f"{format_int(len(overwrite_conflicts))} harvest conflict(s) were written to the recovery folder.")
+    if retained_backups:
+        warnings.append(f"{format_int(len(retained_backups))} vanilla backup(s) were retained because the target was occupied.")
+    if harvest_skipped:
+        warnings.append("Harvest was skipped because the game root no longer matched the deployment snapshot.")
+    lines = [
+        "Restore Result Details",
+        f"State before: {state_before}",
+        f"State after: {final_state}",
+        f"Removed deployed files: {format_int(removed)}",
+        f"Restored vanilla backups: {format_int(restored)}",
+        f"Harvested to overwrite: {format_int(harvested)}",
+        f"Generated files removed: {format_int(generated_removed)}",
+        f"Generated files saved: {format_int(generated_saved)}",
+        f"Empty folders removed: {format_int(removed_dirs)}",
+        f"Skipped noise items: {format_int(ignored)}",
+        f"Protected items skipped: {format_int(whitelisted)}",
+        f"Elapsed: {format_duration(elapsed_seconds)}",
+    ]
+    _conflict_paths(lines, "Identity conflicts", identity_conflicts)
+    _conflict_paths(lines, "Overwrite conflicts", overwrite_conflicts)
+    _conflict_paths(lines, "Retained backups", retained_backups)
+    retained_path = payload.get("retained_backups_path")
+    if retained_path:
+        lines.extend(["", f"Retained backup folder: {retained_path}"])
+    return ResultModel(
+        title="Restore Complete",
+        subtitle="The game root is back to Clean and new runtime files were handled.",
+        rows=rows,
+        warnings=tuple(warnings),
+        details="\n".join(lines),
+    )
+
+
+def build_toolbar_state(
+    state: str,
+    profile_name: str,
+    game_root: Any,
+    deployed_count: int = 0,
+) -> ToolbarState:
+    state = str(state or "Clean")
+    profile = str(profile_name or "")
+    root = str(game_root or "")
+    if state == "Clean":
+        return ToolbarState(
+            state=state,
+            primary_label="Deploy",
+            primary_action="deploy",
+            primary_tooltip=f"Deploy active profile '{profile}' into {root}",
+            status_text="Hardlink: Clean",
+            warning=False,
+            launch_enabled=False,
+        )
+    if state == "Deployed":
+        count = int(deployed_count or 0)
+        status_text = f"Hardlink: Deployed ({format_int(count)} files)" if count else "Hardlink: Deployed"
+        return ToolbarState(
+            state=state,
+            primary_label="Restore",
+            primary_action="restore",
+            primary_tooltip=f"Restore {root} to Clean state for profile '{profile}'",
+            status_text=status_text,
+            warning=False,
+            launch_enabled=True,
+        )
+    if state == "Dirty":
+        return ToolbarState(
+            state=state,
+            primary_label="Restore",
+            primary_action="restore",
+            primary_tooltip=f"State Dirty: inspect the last report or Restore {root}",
+            status_text="Hardlink: Dirty",
+            warning=True,
+            launch_enabled=False,
+        )
+    if state == "Interrupted":
+        return ToolbarState(
+            state=state,
+            primary_label="Restore",
+            primary_action="restore",
+            primary_tooltip=f"State Interrupted: Restore {root} before launching or deploying",
+            status_text="Hardlink: Interrupted",
+            warning=True,
+            launch_enabled=False,
+        )
+    if state in ("Deploying", "Restoring"):
+        return ToolbarState(
+            state=state,
+            primary_label="Working...",
+            primary_action="none",
+            primary_tooltip=f"Hardlink operation in progress: {state}",
+            status_text=f"Hardlink: {state}",
+            warning=False,
+            launch_enabled=False,
+        )
+    if state == "Error":
+        return ToolbarState(
+            state=state,
+            primary_label="Inspect Report",
+            primary_action="inspect",
+            primary_tooltip="The hardlink state could not be read; open the last operation report",
+            status_text="Hardlink: Error",
+            warning=True,
+            launch_enabled=False,
+        )
+    return ToolbarState(
+        state=state,
+        primary_label="Deploy",
+        primary_action="deploy",
+        primary_tooltip=f"Deploy active profile '{profile}' into {root}",
+        status_text=f"Hardlink: {state}",
+        warning=False,
+        launch_enabled=False,
+    )
+
+
+def clean_error_message(message: Any) -> str:
+    text = str(message or "").strip()
+    if not text:
+        return "The operation failed without an error message."
+    if text.startswith(("{", "[")) or ("{" in text and "}" in text and "':" in text):
+        return "The operation reported an internal error. Open Last Operation Report for details."
+    return text[:700]
+
+
+def build_report_payload(
+    operation: str,
+    success: bool,
+    elapsed_seconds: Any,
+    profile_name: str,
+    game_root: Any,
+    state_before: str,
+    state_after: str,
+    result: Any = None,
+    error_message: Optional[str] = None,
+    timestamp: str = "",
+) -> Dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "operation": str(operation),
+        "success": bool(success),
+        "timestamp": timestamp,
+        "profile": str(profile_name),
+        "gameRoot": str(game_root),
+        "stateBefore": str(state_before),
+        "stateAfter": str(state_after),
+        "elapsedSeconds": round(float(elapsed_seconds or 0.0), 3),
+        "error": str(error_message) if error_message else None,
+        "result": result if isinstance(result, dict) else None,
+    }
+
+
+def format_report_payload(payload: Dict[str, Any]) -> str:
+    payload = _safe_dict(payload)
+    operation = str(payload.get("operation") or "operation")
+    success = bool(payload.get("success"))
+    title = f"Last Operation Report: {operation.title()}"
+    lines = [title]
+    if payload.get("timestamp"):
+        lines.append(f"Recorded: {payload['timestamp']}")
+    lines.append(f"Status: {'Complete' if success else 'Failed'}")
+    lines.append(f"Profile: {payload.get('profile', '')}")
+    lines.append(f"Game root: {payload.get('gameRoot', '')}")
+    lines.append(f"State before: {payload.get('stateBefore', '')}")
+    lines.append(f"State after: {payload.get('stateAfter', '')}")
+    lines.append(f"Elapsed: {format_duration(payload.get('elapsedSeconds', 0))}")
+    if not success:
+        lines.append(f"Error: {clean_error_message(payload.get('error'))}")
+    result = payload.get("result")
+    if isinstance(result, dict) and result:
+        model = build_result_summary(
+            operation,
+            result,
+            payload.get("elapsedSeconds", 0),
+            payload.get("profile", ""),
+            payload.get("gameRoot", ""),
+            str(payload.get("stateBefore", "")),
+            str(payload.get("stateAfter", "")),
+        )
+        lines.extend(["", *[f"{key}: {value}" for key, value in model.rows]])
+        if model.warnings:
+            lines.extend(["", "Warnings:"])
+            lines.extend(f"  {warning}" for warning in model.warnings)
+        lines.extend(["", model.details])
+    return "\n".join(lines).strip() + "\n"

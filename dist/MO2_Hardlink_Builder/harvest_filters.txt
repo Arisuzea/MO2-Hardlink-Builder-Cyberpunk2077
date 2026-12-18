@@ -1,0 +1,8 @@
+# Harvest and deploy noise filter
+# One case-insensitive glob per line. Blank lines and # comments are ignored.
+# A pattern without / matches a file name at any depth.
+# A trailing / matches a directory and everything below it.
+# Built-in Cyberpunk noise rules are always applied:
+#   *.log, *.dmp, crash_log_*, *.tmp, desktop.ini, thumbs.db,
+#   r6/logs/, red4ext/logs/, engine/cache/,
+#   bin/x64/plugins/cyber_engine_tweaks/logs/

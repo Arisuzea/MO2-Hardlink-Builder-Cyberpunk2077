@@ -1,0 +1,346 @@
+"""Phase 1 staging tests for the Cyberpunk hardlink deploy engine.
+
+These tests never touch the live MO2 instance, game folder, or mods. Every fixture
+is a temporary directory under tests/_tmp on the same NTFS volume.
+"""
+
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+PROJECT = Path(__file__).resolve().parents[1]
+PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
+sys.path.insert(0, str(PLUGIN))
+
+from model.engines.deploy_engine import DeploymentEngine  # noqa: E402
+
+TMP_ROOT = Path(__file__).resolve().parent / "_tmp"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_hash(root: Path) -> dict:
+    if not root.exists():
+        return {}
+    return {
+        p.relative_to(root).as_posix(): sha256(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+class Fixture:
+    def __init__(self):
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="phase1-", dir=TMP_ROOT))
+        self.mods = self.root / "mods"
+        self.overwrite = self.root / "overwrite"
+        self.profile = self.root / "profiles" / "Main"
+        self.game = self.root / "game"
+        self.state = self.root / "state"
+        for p in (self.mods, self.overwrite, self.profile, self.game):
+            p.mkdir(parents=True, exist_ok=True)
+
+        self.write(self.profile / "modlist.txt", "+ModB\n+ModA\n-OffMod\n")
+        self.write_game("bin/x64/Cyberpunk2077.exe", "exe")
+
+        self.write_mod("ModA", "archive/pc/mod/a.archive", "A")
+        self.write_mod("ModA", "archive/pc/patch/p.archive", "P")
+        self.write_mod("ModA", "r6/storages/RedscriptConfigFramework/1stNCBank.json", '{"statementDay": 4}')
+        self.write_mod("ModA", "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3", "db")
+        self.write_mod("ModA", "red4ext/plugins/Test/config.ini", "cfg")
+        self.write_mod("ModA", "r6/cache/final.redscripts", "cache")
+        self.write_mod("ModA", "r6/logs/test.log", "noise")
+        self.write_mod("ModA", "README.md", "doc")
+        self.write_mod("ModA", "unknown/Foo.txt", "x")
+
+        self.write_mod("ModB", "archive/pc/mod/b.archive", "B")
+        self.write_mod("ModB", "r6/storages/RedscriptConfigFramework/1stNCBank.json", '{"statementDay": 5}')
+        self.write_mod("ModB", "loose.xl", "XL")
+        self.write_mod("ModB", "r6/logs/test.log", "noiseB")
+
+        self.write_mod("--- Section_separator", "mo2_separator.txt", "")
+        self.write_mod("--- Section_separator", "should_not_deploy.txt", "separator")
+
+        self.write(self.overwrite / "r6/storages/RedscriptConfigFramework/Over.json", '{"o": 1}')
+        self.write(self.overwrite / "r6/logs/over.log", "overwrite log")
+
+        self.active = ["ModA", "ModB", "--- Section_separator"]
+        self.settings = {"enforce_archive_load_order": True, "reverse_archive_load_order": True}
+
+    def write(self, path: Path, text: str):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def write_mod(self, mod: str, rel: str, text: str):
+        self.write(self.mods / mod / rel, text)
+
+    def write_game(self, rel: str, text: str):
+        self.write(self.game / rel, text)
+
+    def engine(self, active=None, settings=None):
+        return DeploymentEngine(
+            mods_dir=self.mods,
+            overwrite_dir=self.overwrite,
+            profile_dir=self.profile,
+            profile_name="Main",
+            game_root=self.game,
+            game_executable="bin/x64/Cyberpunk2077.exe",
+            state_dir=self.state,
+            active_mods=self.active if active is None else active,
+            settings=self.settings if settings is None else settings,
+        )
+
+    def cleanup(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class Phase1EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.f = Fixture()
+        self.addCleanup(self.f.cleanup)
+
+    def test_dry_run_is_pure_and_reports_scan(self):
+        game_before = tree_hash(self.f.game)
+        mods_before = tree_hash(self.f.mods)
+        plan = self.f.engine().dry_run()
+        self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertEqual(tree_hash(self.f.mods), mods_before)
+        self.assertFalse(self.f.state.exists())
+
+        entries = plan["entries"]
+        self.assertIn("archive/pc/mod/b.archive", entries)
+        self.assertIn("archive/pc/mod/p.archive", entries)
+        self.assertIn("archive/pc/mod/loose.xl", entries)
+        self.assertNotIn("r6/logs/test.log", entries)
+        self.assertNotIn("r6/logs/over.log", entries)
+        self.assertNotIn("readme.md", entries)
+        self.assertNotIn("unknown/foo.txt", entries)
+        self.assertNotIn("should_not_deploy.txt", entries)
+        self.assertEqual(entries["r6/storages/redscriptconfigframework/1stncbank.json"]["mod"], "ModB")
+        self.assertEqual(entries["r6/storages/redscriptconfigframework/over.json"]["mod"], "Overwrite")
+        self.assertEqual(plan["generated"]["archive/pc/mod/modlist.txt"]["names"],
+                         ["b.archive", "a.archive", "p.archive"])
+        self.assertGreaterEqual(plan["stats"]["separators"], 1)
+        self.assertEqual(plan["stats"]["hardlinks"], len(entries))
+
+    def test_deploy_hardlinks_everything_and_restore_cleans(self):
+        engine = self.f.engine()
+        result = engine.deploy()
+        self.assertEqual(result["state"], "Deployed")
+        manifest = engine.read_manifest()
+        self.assertEqual(manifest["state"], "Deployed")
+        self.assertTrue((self.f.state / "snapshot.txt").is_file())
+        self.assertFalse((self.f.state / "journal.txt").exists())
+
+        for key, info in manifest["entries"].items():
+            target = self.f.game / info["preferredPath"]
+            source = Path(info["source"])
+            self.assertTrue(target.is_file(), key)
+            self.assertEqual(target.stat().st_ino, source.stat().st_ino, key)
+            self.assertEqual(info["method"], "hardlink", key)
+
+        # Hardlinked RCF JSON is the higher-priority ModB content.
+        rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        self.assertEqual(rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(rcf.stat().st_ino, (self.f.mods / "ModB/r6/storages/RedscriptConfigFramework/1stNCBank.json").stat().st_ino)
+
+        modlist = self.f.game / "archive/pc/mod/modlist.txt"
+        self.assertEqual(modlist.read_bytes(), b"b.archive\r\na.archive\r\np.archive\r\n")
+        self.assertTrue((self.f.overwrite / "archive/pc/mod/modlist.txt").is_file())
+
+        restored = engine.restore()
+        self.assertEqual(restored["state"], "Clean")
+        self.assertFalse(rcf.exists())
+        self.assertFalse(modlist.exists())
+        self.assertFalse((self.f.game / "r6").exists())
+        self.assertFalse((self.f.game / "red4ext").exists())
+        self.assertFalse((self.f.game / "archive").exists())
+        self.assertFalse((self.f.game / "bin/x64/plugins").exists())
+        self.assertEqual(engine.status()["state"], "Clean")
+        self.assertTrue((self.f.game / "bin/x64/Cyberpunk2077.exe").is_file())
+
+    def test_identical_collision_is_skipped(self):
+        self.f.write_mod("ModA", "bin/x64/same.bin", "same")
+        self.f.write_game("bin/x64/same.bin", "same")
+        source = self.f.mods / "ModA/bin/x64/same.bin"
+        target = self.f.game / "bin/x64/same.bin"
+        original_ino = target.stat().st_ino
+        engine = self.f.engine()
+        plan = engine.dry_run()
+        self.assertEqual(plan["stats"]["collisions_identical"], 1)
+        engine.deploy()
+        self.assertEqual(target.stat().st_ino, original_ino)
+        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertFalse((self.f.state / "backups/bin/x64/same.bin").exists())
+        engine.restore()
+        self.assertTrue(target.is_file())
+
+    def test_vanilla_backup_and_restore(self):
+        self.f.write_mod("ModA", "bin/x64/vanilla.dll", "modded")
+        self.f.write_game("bin/x64/vanilla.dll", "vanilla")
+        target = self.f.game / "bin/x64/vanilla.dll"
+        engine = self.f.engine()
+        engine.deploy()
+        self.assertEqual(target.read_text(encoding="utf-8"), "modded")
+        self.assertEqual((self.f.state / "backups/bin/x64/vanilla.dll").read_text(encoding="utf-8"), "vanilla")
+        engine.restore()
+        self.assertEqual(target.read_text(encoding="utf-8"), "vanilla")
+
+    def test_amethyst_hardlink_mutation_leaves_source_changed_and_no_overwrite_copy(self):
+        engine = self.f.engine()
+        engine.deploy()
+        game_rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        source_rcf = self.f.mods / "ModB/r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        game_rcf.write_text('{"statementDay": 99}', encoding="utf-8")
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 99}')
+        result = engine.restore()
+        self.assertFalse(game_rcf.exists())
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 99}')
+        self.assertFalse((self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json").exists())
+        self.assertEqual(result["harvested"], 0)
+
+    def test_identity_mismatch_is_left_in_place_and_reported(self):
+        engine = self.f.engine()
+        engine.deploy()
+        game_rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        replacement = game_rcf.with_name("replacement.tmp")
+        replacement.write_text("replacement", encoding="utf-8")
+        os.replace(replacement, game_rcf)
+        result = engine.restore()
+        self.assertTrue(game_rcf.exists())
+        self.assertEqual(game_rcf.read_text(encoding="utf-8"), "replacement")
+        self.assertIn("r6/storages/redscriptconfigframework/1stncbank.json", result["identity_conflicts"])
+        self.assertFalse((self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json").exists())
+
+    def test_new_runtime_files_and_noise_and_whitelist(self):
+        engine = self.f.engine()
+        engine.deploy()
+        self.f.write_game("r6/storages/RedscriptConfigFramework/New.json", '{"new": 1}')
+        self.f.write_game("r6/logs/run.log", "runtime log")
+        self.f.write_game("r6/cache/tweakdb.bin", "whitelisted runtime")
+        # changed content at a known path is removed, not harvested
+        game_db = self.f.game / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3"
+        game_db.write_text("changed db", encoding="utf-8")
+        result = engine.restore()
+        new_over = self.f.overwrite / "r6/storages/RedscriptConfigFramework/New.json"
+        self.assertEqual(new_over.read_text(encoding="utf-8"), '{"new": 1}')
+        self.assertFalse((self.f.game / "r6/storages/RedscriptConfigFramework/New.json").exists())
+        self.assertTrue((self.f.game / "r6/logs/run.log").is_file())
+        self.assertFalse((self.f.overwrite / "r6/logs/run.log").exists())
+        self.assertTrue((self.f.game / "r6/cache/tweakdb.bin").is_file())
+        self.assertGreaterEqual(result["harvested"], 1)
+        self.assertGreaterEqual(result["ignored"], 1)
+        self.assertGreaterEqual(result["whitelisted"], 1)
+        self.assertFalse((self.f.overwrite / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3").exists())
+
+    def test_harvest_conflict_keeps_existing_and_writes_recovery(self):
+        engine = self.f.engine()
+        engine.deploy()
+        self.f.write(self.f.overwrite / "r6/storages/Conflict.json", "existing")
+        self.f.write_game("r6/storages/Conflict.json", "incoming")
+        result = engine.restore()
+        self.assertEqual((self.f.overwrite / "r6/storages/Conflict.json").read_text(encoding="utf-8"), "existing")
+        self.assertFalse((self.f.game / "r6/storages/Conflict.json").exists())
+        self.assertTrue(result["overwrite_conflicts"])
+        recovery_files = list((self.f.state / "reports").glob("recovery-*/r6/storages/Conflict.json"))
+        self.assertTrue(recovery_files)
+        self.assertEqual(recovery_files[0].read_text(encoding="utf-8"), "incoming")
+
+    def test_hardlink_fallback_copy_is_recorded(self):
+        real_link = os.link
+        target_name = "Over.json"
+
+        def flaky_link(src, dst, *args, **kwargs):
+            if str(dst).endswith(target_name):
+                raise OSError("simulated hardlink failure")
+            return real_link(src, dst, *args, **kwargs)
+
+        engine = self.f.engine()
+        with mock.patch("os.link", side_effect=flaky_link):
+            result = engine.deploy()
+        manifest = engine.read_manifest()
+        info = manifest["entries"]["r6/storages/redscriptconfigframework/over.json"]
+        self.assertEqual(info["method"], "copy")
+        self.assertTrue(info["fallbackReason"])
+        self.assertGreaterEqual(result["fallback_copies"], 1)
+        self.assertNotEqual((self.f.game / info["preferredPath"]).stat().st_ino,
+                            (self.f.overwrite / "r6/storages/RedscriptConfigFramework/Over.json").stat().st_ino)
+        engine.restore()
+        self.assertFalse((self.f.game / info["preferredPath"]).exists())
+
+    def test_generated_modlist_source_is_never_deployed_or_modified(self):
+        self.f.write_mod("LoadOrder", "archive/pc/mod/modlist.txt", "CUSTOM.txt")
+        active = ["ModA", "ModB", "LoadOrder"]
+        engine = self.f.engine(active=active)
+        plan = engine.dry_run()
+        self.assertNotIn("archive/pc/mod/modlist.txt", plan["entries"])
+        engine.deploy()
+        source = self.f.mods / "LoadOrder/archive/pc/mod/modlist.txt"
+        self.assertEqual(source.read_text(encoding="utf-8"), "CUSTOM.txt")
+        self.assertEqual((self.f.game / "archive/pc/mod/modlist.txt").read_bytes(),
+                         b"b.archive\r\na.archive\r\np.archive\r\n")
+        engine.restore()
+        self.assertEqual(source.read_text(encoding="utf-8"), "CUSTOM.txt")
+
+    def test_dirty_status_after_modlist_change(self):
+        engine = self.f.engine()
+        engine.deploy()
+        self.assertEqual(engine.status()["state"], "Deployed")
+        self.f.write(self.f.profile / "modlist.txt", "+ModB\n+ModA\n+NewMod\n")
+        self.assertEqual(engine.status()["state"], "Dirty")
+
+    def test_snapshot_sanity_guard(self):
+        for i in range(25):
+            self.f.write_game(f"vanilla/f{i}.txt", f"v{i}")
+        engine = self.f.engine()
+        engine.deploy()
+        # Replace the snapshot with an unrelated one.
+        (self.f.state / "snapshot.txt").write_text(
+            "\n".join(f"unrelated/{i}.txt" for i in range(50)) + "\n", encoding="utf-8"
+        )
+        self.f.write_game("r6/storages/New.json", "new")
+        result = engine.restore()
+        self.assertTrue((self.f.game / "r6/storages/New.json").is_file())
+        self.assertFalse((self.f.overwrite / "r6/storages/New.json").exists())
+        self.assertEqual(result["harvested"], 0)
+
+    def test_deploy_failure_self_heals_to_clean(self):
+        self.f.write_mod("ModA", "bin/x64/vanilla.dll", "modded")
+        self.f.write_game("bin/x64/vanilla.dll", "vanilla")
+        game_before = tree_hash(self.f.game)
+        mods_before = tree_hash(self.f.mods)
+        engine = self.f.engine()
+        with mock.patch.object(engine, "_write_generated_outputs", side_effect=RuntimeError("simulated failure")):
+            with self.assertRaises(RuntimeError):
+                engine.deploy()
+        self.assertEqual(engine.status()["state"], "Clean")
+        self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertEqual(tree_hash(self.f.mods), mods_before)
+        self.assertFalse((self.f.state / "manifest.json").exists())
+        self.assertFalse((self.f.state / "backups").exists())
+
+    def test_restore_twice_is_noop(self):
+        engine = self.f.engine()
+        engine.deploy()
+        first = engine.restore()
+        second = engine.restore()
+        self.assertEqual(first["state"], "Clean")
+        self.assertEqual(second["state"], "Clean")
+        self.assertEqual(second["removed"], 0)
+        self.assertEqual(second["harvested"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
