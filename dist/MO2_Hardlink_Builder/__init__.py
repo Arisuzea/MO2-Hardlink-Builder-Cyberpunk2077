@@ -21,6 +21,7 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
     def init(self, organizer: mobase.IOrganizer):
         self.__organizer = organizer
         organizer.onAboutToRun(self._on_about_to_run)
+        organizer.onFinishedRun(self._on_finished_run)
         organizer.onUserInterfaceInitialized(self._on_ui_initialized)
         if hasattr(organizer, "onProfileChanged"):
             try:
@@ -62,7 +63,14 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
         return []
 
     def settings(self):
-        return []
+        try:
+            return [mobase.PluginSetting(
+                "autoDeployFiles",
+                "Watch mods/ and auto-deploy individual changed winning files",
+                False,
+            )]
+        except Exception:
+            return []
 
     def _on_ui_initialized(self, main_window):
         self.__main_window = main_window
@@ -132,7 +140,19 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
                 return False
         except Exception:
             pass
+        if self.__ui is not None:
+            try:
+                self.__ui.notify_tool_session(True)
+            except Exception:
+                pass
         return True
+
+    def _on_finished_run(self, app_path_str, exit_code):
+        if self.__ui is not None:
+            try:
+                self.__ui.notify_tool_session(False)
+            except Exception:
+                pass
 
 
 def createPlugins() -> list:

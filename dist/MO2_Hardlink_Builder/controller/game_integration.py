@@ -8,6 +8,7 @@ from ..model.engines.deploy_engine import DeploymentEngine
 from ..model.state import load_state
 
 GAME_PLUGIN_NAME = "Cyberpunk 2077 Support Plugin"
+PLUGIN_NAME = "Cyberpunk Hardlink Deploy"
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 

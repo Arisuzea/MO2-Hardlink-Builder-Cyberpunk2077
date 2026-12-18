@@ -31,8 +31,13 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   a worker thread with a live phase progress dialog.
 - Deployed, Dirty, or Interrupted toolbar button `Restore`: opens the Restore
   Preview, then runs Restore with progress and harvest feedback.
-- Dropdown menu: `Dry Run Preview`, `Open State Folder`, `Open Game Root`,
-  `Harvest Filter...`, `Last Operation Report...`, and `Launch Directly`.
+- `Redeploy` toolbar button (and menu item): runs a diff against the manifest
+  and applies only Add, Replace, Repair, and Remove operations. In-place
+  hardlink edits are a no-op; atomic saves that broke a hardlink are repaired.
+- Dropdown menu: `Redeploy Changed Files`, `Dry Run Preview`,
+  `Open State Folder`, `Open Game Root`, `Harvest Filter...`,
+  `Last Operation Report...`, `Launch Directly`, and the opt-in
+  `Auto-Deploy File Changes` checkable action (default off).
 - Preview and result dialogs use aligned key-value rows, have a secondary
   `Show Details` section, and never display raw dictionaries or JSON.
 - Deploy and Restore reports are saved to `<state>/reports/last-operation.json`
@@ -52,3 +57,25 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
 - Logs, dumps, and caches listed in `harvest_filters.txt` are excluded from
   deploy scanning and runtime harvesting.
 - State lives under `<MO2 instance>/plugins/data/MO2_Hardlink_Builder/<profile>/`.
+
+## Reconcile and Auto-Deploy
+
+- `reconcile(target_paths=None)` computes the diff between the manifest and
+  the current winning files. It updates only affected paths and never rewrites
+  `snapshot.txt`, so Restore remains the full undo.
+- Displaced or diverged targets are preserved under
+  `reports/reconcile-recovery-<stamp>/` before relinking. Existing vanilla
+  backups are kept and never overwritten.
+- Modlist enable/disable, reorder, install, and remove events mark a pending
+  count on the status bar (`N changes pending - Redeploy`) without changing
+  files.
+- Opt-in `Auto-Deploy File Changes` watches `mods/` only with one native
+  `ReadDirectoryChangesW` handle. Edits are debounced (1 s, 5 s max wait),
+  filtered through the same mapping and exclusion rules, cross-checked
+  against disabled or lower-priority mods, and skipped for noise files.
+- Auto-deploy pauses while Cyberpunk 2077 or an MO2-launched tool is running,
+  waits for a stable unlocked source, and stops for manual Redeploy on storms
+  over 100 files, watcher overflows, or conflicts.
+- Auto-deploy updates the manifest atomically per batch without modal dialogs
+  and keeps `reports/last-operation.*` for the last manual Deploy/Restore.
+  A mid-batch failure leaves the state `Dirty`; rerun Redeploy or Restore.

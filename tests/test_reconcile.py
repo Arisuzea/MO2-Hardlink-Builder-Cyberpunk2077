@@ -175,6 +175,20 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(engine.status()["state"], "Deployed")
         self.assertFalse((self.f.state / "reconcile-journal.json").exists())
 
+    def test_scoped_reconcile_does_not_clear_modlist_dirty_state(self):
+        engine = self.f.engine()
+        engine.deploy()
+        self.f.write(self.f.profile / "modlist.txt", "+ModB\n+ModA\n+OffMod\n")
+        target = self.f.game / RCF_REL
+        tmp = target.with_name("atomic.tmp")
+        tmp.write_text("atomic", encoding="utf-8")
+        os.replace(tmp, target)
+        result = engine.reconcile([RCF_KEY])
+        self.assertEqual(result["repairs"], 1)
+        self.assertEqual(engine.status()["state"], "Dirty")
+        result = engine.reconcile()
+        self.assertEqual(engine.status()["state"], "Deployed")
+
     def test_reconcile_requires_deployment_and_restore_still_works(self):
         engine = self.f.engine()
         with self.assertRaises(RuntimeError):

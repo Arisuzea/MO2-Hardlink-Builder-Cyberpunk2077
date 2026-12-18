@@ -422,6 +422,19 @@ class DeploymentEngine:
             pending.append(GENERATED_MODLIST)
         return sorted(set(pending))
 
+    def desired_sources(self, target_paths=None):
+        """Return desired winning source paths for the given keys (read-only)."""
+        desired = self._scan_desired()
+        if target_paths is None:
+            keys = set(desired["entries"])
+        else:
+            keys = self._normalize_scope(target_paths)
+        return [
+            Path(info["source"])
+            for key, info in desired["entries"].items()
+            if key in keys
+        ]
+
     def _adopt_existing(self, item, target):
         st = os.stat(ensure_long_path(target))
         item["method"] = "hardlink"
@@ -719,8 +732,9 @@ class DeploymentEngine:
                     self._reconcile_generated(desired, manifest, backups, result, stamp)
                 if removed_targets:
                     self._prune_empty_parents(removed_targets)
-                manifest["loadOrder"] = desired["load_order"]
-                manifest["modlistHash"] = self._modlist_hash()
+                if scope is None:
+                    manifest["loadOrder"] = desired["load_order"]
+                    manifest["modlistHash"] = self._modlist_hash()
                 fingerprint = manifest.get("gameFingerprint") or {}
                 manifest["gameFingerprint"] = {
                     **self._game_fingerprint(),

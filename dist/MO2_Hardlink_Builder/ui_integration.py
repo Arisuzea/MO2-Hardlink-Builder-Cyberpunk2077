@@ -21,6 +21,7 @@ from .qt_compat import (
     TOOL_BUTTON_TEXT_BESIDE_ICON,
 )
 from .controller.game_integration import (
+    PLUGIN_NAME,
     PLUGIN_ROOT,
     build_engine,
     launch_game,
@@ -50,6 +51,7 @@ from .controller.ui_progress_trackers import (
     DeployProgressTracker,
     RestoreProgressTracker,
 )
+from .model.engines.auto_deploy import AutoDeployCoordinator
 from .model.engines.scanner import collect_mod_keys, manifest_keys_for_mod
 from .model.state import atomic_write_json, atomic_write_text, read_json
 
@@ -128,6 +130,12 @@ class HardlinkController:
         self._modlist_timer.setSingleShot(True)
         self._modlist_timer.setInterval(500)
         self._modlist_timer.timeout.connect(self._on_modlist_timer)
+        self._auto = None
+        self._auto_enabled = False
+        self._auto_seen_version = 0
+        self._auto_ui_timer = QTimer()
+        self._auto_ui_timer.setInterval(500)
+        self._auto_ui_timer.timeout.connect(self._on_auto_tick)
         self._toolbar_state = build_toolbar_state("Clean", "", self._game_root, 0)
 
     # ---------- context and state ----------
@@ -213,6 +221,7 @@ class HardlinkController:
             return self._toolbar_installed
         self.main_window = main_window
         self._installed = True
+        self._read_auto_setting()
         self._install_status_bar(main_window)
         try:
             self.refresh()
@@ -225,6 +234,7 @@ class HardlinkController:
         self._toolbar_installed = bool(installed)
         set_toolbar_active(self._toolbar_installed)
         self._apply_toolbar_state()
+        self._auto_ui_timer.start()
         return self._toolbar_installed
 
     def _install_status_bar(self, main_window) -> None:
@@ -281,6 +291,14 @@ class HardlinkController:
             action.triggered.connect(lambda checked=False, h=callback: h())
             menu.addAction(action)
             self._actions[key] = action
+
+        auto_action = QAction("Auto-Deploy File Changes", menu)
+        auto_action.setObjectName("cyberpunkHardlinkMenu_auto_deploy")
+        auto_action.setCheckable(True)
+        auto_action.setChecked(self._auto_enabled)
+        auto_action.triggered.connect(self._on_auto_toggle)
+        menu.addAction(auto_action)
+        self._actions["auto_deploy"] = auto_action
 
         button.setMenu(menu)
         button.clicked.connect(self._on_primary_clicked)
@@ -341,6 +359,7 @@ class HardlinkController:
         self._deployed_count = count
         self._toolbar_state = build_toolbar_state(state, profile_name, game_root, count, self._pending_count)
         self._apply_toolbar_state()
+        self._sync_auto_state()
 
     def _apply_toolbar_state(self) -> None:
         model = self._toolbar_state
@@ -377,7 +396,14 @@ class HardlinkController:
             if self._busy:
                 self._status_label.setText("Hardlink: Working")
             else:
-                self._status_label.setText(model.status_text)
+                text = model.status_text
+                if self._auto is not None:
+                    auto = self._auto.status()
+                    if auto["running"]:
+                        text = "Hardlink: Auto-deploying"
+                    elif auto["pending"]:
+                        text = f"Hardlink: {int(auto['pending']):,} changes pending - Redeploy"
+                self._status_label.setText(text)
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
@@ -387,6 +413,78 @@ class HardlinkController:
                 self._status_label.setText("Hardlink: Working")
         else:
             self.refresh()
+
+    # ---------- opt-in auto-deploy ----------
+
+    def _read_auto_setting(self) -> None:
+        try:
+            value = self.organizer.pluginSetting(PLUGIN_NAME, "autoDeployFiles", False)
+            if isinstance(value, bool):
+                self._auto_enabled = value
+            else:
+                self._auto_enabled = str(value).strip().lower() in ("true", "1", "yes", "on")
+        except Exception:
+            self._auto_enabled = False
+
+    def _start_auto(self) -> None:
+        if self._auto is not None:
+            return
+        try:
+            engine = build_engine(self.organizer)
+        except Exception:
+            return
+        self._auto = AutoDeployCoordinator(engine)
+        self._auto_seen_version = 0
+        try:
+            self._auto.start()
+        except Exception:
+            self._auto = None
+
+    def _stop_auto(self) -> None:
+        if self._auto is not None:
+            try:
+                self._auto.stop()
+            except Exception:
+                pass
+            self._auto = None
+
+    def _sync_auto_state(self) -> None:
+        if self._auto_enabled and self._state in ("Deployed", "Dirty"):
+            if self._auto is None:
+                self._start_auto()
+            else:
+                try:
+                    self._auto.set_engine(build_engine(self.organizer))
+                except Exception:
+                    pass
+        elif self._auto is not None:
+            self._stop_auto()
+
+    def _on_auto_toggle(self, checked) -> None:
+        self._auto_enabled = bool(checked)
+        try:
+            self.organizer.setPluginSetting(PLUGIN_NAME, "autoDeployFiles", self._auto_enabled)
+        except Exception:
+            pass
+        self._sync_auto_state()
+        self._apply_toolbar_state()
+
+    def _on_auto_tick(self) -> None:
+        if self._busy or self._auto is None:
+            return
+        if self._auto.version != self._auto_seen_version:
+            self._auto_seen_version = self._auto.version
+            self._pending_count = 0
+            self.refresh()
+        else:
+            self._apply_toolbar_state()
+
+    def notify_tool_session(self, running: bool) -> None:
+        if self._auto is not None:
+            try:
+                self._auto.notify_tool_session(bool(running))
+            except Exception:
+                pass
 
     # ---------- primary and menu actions ----------
 
@@ -429,6 +527,11 @@ class HardlinkController:
             engine = build_engine(self.organizer)
         except Exception:
             return
+        if self._auto is not None:
+            try:
+                self._auto.set_engine(engine)
+            except Exception:
+                pass
 
         def fn():
             hf = engine._harvest_filter()
@@ -693,6 +796,12 @@ class HardlinkController:
                     self._pending_count = len(result.get("conflicts") or [])
                 else:
                     self._pending_count = 0
+                if operation == "reconcile" and self._auto is not None:
+                    try:
+                        self._auto.reset()
+                        self._auto_seen_version = self._auto.version
+                    except Exception:
+                        pass
             state_after = ""
             try:
                 state_after, _ = self._read_state(context.state_dir)
@@ -816,7 +925,12 @@ class HardlinkController:
             return
         try:
             settings = read_game_settings(self.organizer)
-            launch_game(self.organizer, settings)
+            pid = launch_game(self.organizer, settings)
+            if self._auto is not None:
+                try:
+                    self._auto.notify_direct_launch(pid)
+                except Exception:
+                    pass
             self._status_message("Launched Cyberpunk 2077 directly.")
         except Exception as exc:
             QMessageBox.critical(self.main_window, "Launch Failed", clean_error_message(exc))
