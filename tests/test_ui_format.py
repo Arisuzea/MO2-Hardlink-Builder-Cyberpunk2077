@@ -78,6 +78,7 @@ class UiFormatTests(unittest.TestCase):
         self.assertEqual(model.title, "Deploy Preview")
         self.assertEqual(rows["Profile"], "Main")
         self.assertEqual(rows["Hardlinks to create"], "2")
+        self.assertEqual(rows["Copies to create"], "1")
         self.assertEqual(rows["Vanilla files to back up"], "1 (30 B)")
         self.assertIn("2 overlapping paths", rows["Conflict summary"])
         self.assertEqual(model.confirm_label, "Deploy")
@@ -122,7 +123,7 @@ class UiFormatTests(unittest.TestCase):
     def test_result_summaries_are_human_readable(self):
         deploy = ui_format.build_result_summary(
             "deploy",
-            {"state": "Deployed", "placed": 3, "hardlinks": 2, "fallback_copies": 1, "backups": 1, "generated": 1},
+            {"state": "Deployed", "placed": 4, "hardlinks": 2, "copies": 1, "fallback_copies": 1, "backups": 1, "generated": 1},
             7.4,
             "Main",
             r"D:\Game",
@@ -132,6 +133,7 @@ class UiFormatTests(unittest.TestCase):
         rows = dict(deploy.rows)
         self.assertEqual(deploy.title, "Deploy Complete")
         self.assertEqual(rows["Hardlinked"], "2")
+        self.assertEqual(rows["Copied"], "1")
         self.assertEqual(rows["Fallback copies"], "1")
         self.assertEqual(rows["Elapsed"], "7.4s")
         self.assertNotIn("{'", deploy.details)
@@ -243,7 +245,8 @@ class ProgressTrackerTests(unittest.TestCase):
             self.assertTrue(snap.label.startswith("Backing up vanilla files"))
             backup = state / "backups/bin/v.dll"; backup.parent.mkdir(parents=True); backup.write_bytes(b"x")
             snap = tracker.poll()
-            self.assertTrue(snap.label.startswith("Creating hardlinks"))
+            self.assertTrue(snap.label.startswith("Placing files"))
+            self.assertIn("hardlinks 2, copies 0", snap.label)
             (root / "r6").mkdir(); (root / "r6/a.bin").write_bytes(b"a")
             snap = tracker.poll()
             self.assertEqual(snap.value, 2)

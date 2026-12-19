@@ -7,6 +7,7 @@ try:
         QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
         QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
         QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
+        QScrollArea,
     )
     from PySide6.QtCore import Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
     from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
@@ -19,6 +20,7 @@ except ImportError:
             QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
+            QScrollArea,
         )
         from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
         from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
@@ -30,7 +32,7 @@ except ImportError:
             QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
-            QAction,
+            QAction, QScrollArea,
         )
         from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
         from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon
@@ -54,7 +56,7 @@ __all__ = [
     "QLabel", "QLineEdit", "QPushButton", "QPlainTextEdit", "QFileDialog", "QFrame",
     "QMessageBox", "QCheckBox", "QProgressBar", "QProgressDialog", "QComboBox",
     "QSpinBox", "QTabWidget", "QWidget", "QListWidget", "QListWidgetItem",
-    "QTextBrowser", "QToolBar", "QToolButton", "QMenu", "QSizePolicy", "QStyle",
+    "QTextBrowser", "QToolBar", "QToolButton", "QMenu", "QSizePolicy", "QStyle", "QScrollArea",
     "Qt", "QThread", "pyqtSignal", "QObject", "QWaitCondition", "QMutex", "QTimer",
     "QDragEnterEvent", "QDropEvent", "QIcon", "QAction",
     "ALIGN_RIGHT", "ALIGN_LEFT", "ALIGN_TOP", "TEXT_SELECTABLE_BY_MOUSE",

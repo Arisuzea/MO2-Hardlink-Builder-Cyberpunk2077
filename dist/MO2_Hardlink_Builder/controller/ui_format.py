@@ -4,6 +4,54 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .external_rules import apply_rules
+
+
+def _format_mtime(value: Any) -> str:
+    try:
+        import datetime as _dt
+        return _dt.datetime.fromtimestamp(int(value) / 1e9).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "-"
+
+
+def _modlist_detail_lines(modlist: Any) -> List[str]:
+    info = _safe_dict(modlist)
+    if not info:
+        return []
+    lines = ["", "Archive modlist:"]
+    lines.append(f"  Source: {info.get('display') or info.get('source', 'none')}")
+    missing = _safe_list(info.get("missingArchives"))
+    stale = _safe_list(info.get("staleArchives"))
+    if missing:
+        lines.append(f"  Active archives missing from list ({format_int(len(missing))}):")
+        lines.extend(f"    {item}" for item in missing[:50])
+    if stale:
+        lines.append(f"  Listed archives not active/present ({format_int(len(stale))}):")
+        lines.extend(f"    {item}" for item in stale[:50])
+    for warning in _safe_list(info.get("warnings")):
+        lines.append(f"  Warning: {warning}")
+    return lines
+
+
+def _modlist_warnings(modlist: Any) -> List[str]:
+    info = _safe_dict(modlist)
+    warnings = [str(item) for item in _safe_list(info.get("warnings"))]
+    missing = _safe_list(info.get("missingArchives"))
+    stale = _safe_list(info.get("staleArchives"))
+    if missing:
+        preview = ", ".join(str(x) for x in missing[:8])
+        more = f" (+{len(missing) - 8} more)" if len(missing) > 8 else ""
+        warnings.append(
+            f"{format_int(len(missing))} active archive(s) are not listed in the archive modlist: "
+            f"{preview}{more}"
+        )
+    if stale:
+        warnings.append(
+            f"{format_int(len(stale))} archive modlist line(s) name archives that are not active/present."
+        )
+    return warnings
+
 
 @dataclass(frozen=True)
 class PreviewModel:
@@ -15,6 +63,42 @@ class PreviewModel:
     confirm_label: Optional[str]
     can_confirm: bool
     mode: str
+    review: Optional["ExternalReviewModel"] = None
+
+
+@dataclass(frozen=True)
+class ExternalRowModel:
+    key: str
+    path: str
+    mod: str
+    status: str
+    status_label: str
+    staging_path: str
+    staging_mod: Optional[str]
+    staging_size: Optional[int]
+    staging_mtime_ns: Optional[int]
+    game_size: Optional[int]
+    game_mtime_ns: Optional[int]
+    diff: str
+    diff_note: str
+    fallback_warnings: Tuple[str, ...]
+    in_mod_folder: bool
+    matched_rule: Optional[str] = None
+    default_action: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ExternalGroupModel:
+    label: str
+    status: str
+    keys: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExternalReviewModel:
+    rows: Tuple[ExternalRowModel, ...]
+    groups: Tuple[ExternalGroupModel, ...]
+    title: str = "External Changes"
 
 
 @dataclass(frozen=True)
@@ -153,7 +237,8 @@ def _plan_details(
         "",
         f"Winning paths: {format_int(stats.get('winning_paths', len(entries)))}",
         f"Total source size: {format_bytes(stats.get('total_bytes', 0))}",
-        f"Hardlinks to create: {format_int(stats.get('hardlinks', len(entries)))}",
+        f"Hardlinks to create: {format_int(stats.get('hardlinks', 0))}",
+        f"Copies to create: {format_int(stats.get('computed_copies', 0))}",
         f"Generated files: {format_int(stats.get('generated_count', len(generated)))}",
         f"Vanilla backups: {format_int(stats.get('backups', len(backups)))} ({format_bytes(stats.get('backup_bytes', 0))})",
         f"Overlap paths: {format_int(stats.get('conflicts', 0))}",
@@ -198,7 +283,8 @@ def _plan_details(
         info = _safe_dict(entries[key])
         target = _entry_path(key, info)
         source = str(info.get("source", ""))
-        lines.append(f"  {target} <- {source}")
+        lines.append(f"  {target} <- {source} [{info.get('method', 'hardlink')}]")
+    lines.extend(_modlist_detail_lines(plan.get("modlist")))
     if skipped_identical:
         lines.extend(["", f"Identical targets skipped ({format_int(len(skipped_identical))}):"])
         for key in skipped_identical:
@@ -223,6 +309,7 @@ def build_deploy_preview(
     real_mods = int(stats.get("real_mods", 0) or 0)
     separators = int(stats.get("separators", 0) or 0)
     hardlinks = int(stats.get("hardlinks", len(entries)) or 0)
+    copies_planned = int(stats.get("computed_copies", 0) or 0)
     fallback_planned = int(stats.get("fallback_copies", 0) or 0)
     backups_count = int(stats.get("backups", len(backups)) or 0)
     backup_bytes = int(stats.get("backup_bytes", 0) or 0)
@@ -236,6 +323,8 @@ def build_deploy_preview(
     generated_text = format_int(generated_count)
     if generated_names:
         generated_text += " (" + ", ".join(generated_names) + ")"
+    modlist = _safe_dict(plan.get("modlist"))
+    modlist_source = str(modlist.get("display") or modlist.get("source") or "auto-generated")
 
     if fallback_planned:
         fallback_text = f"{format_int(fallback_planned)} planned copies"
@@ -246,9 +335,11 @@ def build_deploy_preview(
         ("Profile", str(profile_name)),
         ("State", str(state)),
         ("Game root", str(game_root)),
+        ("Archive modlist source", modlist_source),
         ("Active mods", f"{format_int(real_mods)} real mods, {format_int(separators)} separators"),
         ("Winning paths", format_int(stats.get("winning_paths", len(entries)))),
         ("Hardlinks to create", format_int(hardlinks)),
+        ("Copies to create", format_int(copies_planned)),
         ("Fallback copies", fallback_text),
         ("Vanilla files to back up", f"{format_int(backups_count)} ({format_bytes(backup_bytes)})"),
         ("Generated files", generated_text),
@@ -261,6 +352,7 @@ def build_deploy_preview(
 
     warnings: List[str] = []
     warnings.extend(f"Blocked: {item}" for item in blockers)
+    warnings.extend(_modlist_warnings(modlist))
     if missing_mods:
         warnings.append(f"{format_int(missing_mods)} active mod folder(s) are missing; see details.")
     if scan_failures:
@@ -394,6 +486,153 @@ def build_restore_preview(
     )
 
 
+def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
+    from .review_state import STATUS_LABELS
+
+    status = str(row.get("status", ""))
+    return ExternalRowModel(
+        key=str(row.get("key", "")),
+        path=str(row.get("path", "")),
+        mod=str(row.get("mod", "")),
+        status=status,
+        status_label=STATUS_LABELS.get(status, status),
+        staging_path=str(row.get("stagingPath", "")),
+        staging_mod=row.get("stagingMod"),
+        staging_size=row.get("stagingSize"),
+        staging_mtime_ns=row.get("stagingMtimeNs"),
+        game_size=row.get("gameSize"),
+        game_mtime_ns=row.get("gameMtimeNs"),
+        diff=str(row.get("diff") or ""),
+        diff_note=str(row.get("diffNote") or ""),
+        fallback_warnings=tuple(str(x) for x in _safe_list(row.get("fallbackWarnings"))),
+        in_mod_folder=bool(row.get("stagingInModFolder")),
+        matched_rule=row.get("matchedRule"),
+        default_action=row.get("ruleDefaultAction"),
+    )
+
+
+def _external_groups(models: Sequence[ExternalRowModel]) -> Tuple[ExternalGroupModel, ...]:
+    from .review_state import STATUS_LABELS
+
+    buckets: Dict[Tuple[str, str], List[ExternalRowModel]] = {}
+    for model in models:
+        suffix = Path(model.path).suffix.lower()
+        buckets.setdefault((model.status, suffix), []).append(model)
+    groups = []
+    for (status, suffix), rows in sorted(buckets.items()):
+        if suffix and len(rows) > 1:
+            label = f"{format_int(len(rows))} x *{suffix}"
+        elif len(rows) == 1:
+            label = rows[0].path
+        else:
+            label = f"{format_int(len(rows))} files"
+        groups.append(ExternalGroupModel(
+            label=f"{label} - {STATUS_LABELS.get(status, status)}",
+            status=status,
+            keys=tuple(row.key for row in rows),
+        ))
+    return tuple(groups)
+
+
+def _external_details_lines(models: Sequence[ExternalRowModel]) -> List[str]:
+    if not models:
+        return []
+    lines = ["", f"External Changes ({format_int(len(models))}):"]
+    for model in models:
+        lines.append(f"  {model.path} [{model.status_label}] mod={model.mod}")
+        lines.append(
+            f"    staged: {format_int(model.staging_size)} bytes @ {_format_mtime(model.staging_mtime_ns)}"
+        )
+        if model.game_size is not None:
+            lines.append(
+                f"    game:   {format_int(model.game_size)} bytes @ {_format_mtime(model.game_mtime_ns)}"
+            )
+        else:
+            lines.append("    game:   absent")
+        if model.matched_rule:
+            lines.append(f"    Rule: {model.matched_rule} (default {model.default_action})")
+        for warning in model.fallback_warnings:
+            lines.append(f"    Fallback warning: {warning}")
+        if model.diff:
+            lines.append("    Diff:")
+            lines.extend(f"      {line.rstrip()}" for line in model.diff.splitlines())
+        elif model.diff_note:
+            lines.append(f"    Diff: {model.diff_note}")
+    return lines
+
+
+def build_reconcile_preview(
+    plan: Dict[str, Any],
+    profile_name: str,
+    game_root: Any,
+    state: str = "Deployed",
+    rules: Optional[Sequence[Dict[str, Any]]] = None,
+) -> PreviewModel:
+    plan = _safe_dict(plan)
+    counts = _safe_dict(plan.get("counts"))
+    external_counts = _safe_dict(plan.get("externalCounts"))
+    raw_rows = apply_rules(_safe_list(plan.get("external")), list(rules or []))
+    models = tuple(_external_row_model(row) for row in raw_rows if isinstance(row, dict))
+    review = ExternalReviewModel(rows=models, groups=_external_groups(models))
+    modlist = _safe_dict(plan.get("modlist"))
+    modlist_source = str(modlist.get("display") or modlist.get("source") or "none")
+    ext_summary = (
+        f"{format_int(external_counts.get('runtime_modified', 0))} Runtime modified, "
+        f"{format_int(external_counts.get('both_changed', 0))} Both changed, "
+        f"{format_int(external_counts.get('deleted_runtime', 0))} Deleted at runtime"
+    )
+    rows = (
+        ("Profile", str(profile_name)),
+        ("State", str(state)),
+        ("Game root", str(game_root)),
+        ("Archive modlist source", modlist_source),
+        ("Adds", format_int(counts.get("adds", 0))),
+        ("Replaces", format_int(counts.get("replaces", 0))),
+        ("Repairs", format_int(counts.get("repairs", 0))),
+        ("Removes", format_int(counts.get("removes", 0))),
+        ("Migrations to copy", format_int(counts.get("migrations", 0))),
+        ("No-op", format_int(counts.get("noops", 0))),
+        ("Archive modlist changed", "yes" if plan.get("generatedChanged") else "no"),
+        ("External changes", f"{format_int(len(models))} ({ext_summary})"),
+    )
+    warnings: List[str] = []
+    warnings.extend(_modlist_warnings(modlist))
+    if models:
+        warnings.append(
+            f"{format_int(len(models))} external change(s) need an explicit choice "
+            "before Apply / Redeploy."
+        )
+    if plan.get("generatedChanged"):
+        warnings.append("Archive modlist content changed and will be updated on Apply.")
+    lines = [
+        "Redeploy Review Details",
+        f"Profile: {profile_name}",
+        f"Game root: {game_root}",
+        f"State: {state}",
+        f"Archive modlist source: {modlist_source}",
+        f"Adds: {format_int(counts.get('adds', 0))}",
+        f"Replaces: {format_int(counts.get('replaces', 0))}",
+        f"Repairs: {format_int(counts.get('repairs', 0))}",
+        f"Removes: {format_int(counts.get('removes', 0))}",
+        f"Migrations to copy: {format_int(counts.get('migrations', 0))}",
+        f"No-op: {format_int(counts.get('noops', 0))}",
+        f"Archive modlist changed: {'yes' if plan.get('generatedChanged') else 'no'}",
+    ]
+    lines.extend(_modlist_detail_lines(modlist))
+    lines.extend(_external_details_lines(models))
+    return PreviewModel(
+        title="Redeploy Review",
+        subtitle="Review pending file changes and resolve every External Changes row before applying.",
+        rows=rows,
+        warnings=tuple(warnings),
+        details="\n".join(lines),
+        confirm_label="Apply / Redeploy",
+        can_confirm=True,
+        mode="reconcile",
+        review=review,
+    )
+
+
 def _conflict_paths(lines: List[str], title: str, values: Iterable[Any]) -> None:
     items = [str(value) for value in values]
     if items:
@@ -422,11 +661,20 @@ def build_result_summary(
         generated = int(payload.get("generated", 0) or 0)
         conflicts = _safe_list(payload.get("conflicts"))
         recovered = _safe_list(payload.get("recovered"))
+        runtime_overwrites = int(payload.get("runtimeOverwrites", 0) or 0)
+        runtime_reused = int(payload.get("runtimeReused", 0) or 0)
+        runtime_kept = int(payload.get("runtimeKept", 0) or 0)
+        runtime_mapped = int(payload.get("runtimeKeepMapped", 0) or 0)
+        runtime_backups = int(payload.get("runtimeBackups", 0) or 0)
+        fallback_warnings = _safe_list(payload.get("deletedFallbackWarnings"))
+        modlist = _safe_dict(payload.get("modlist"))
+        modlist_display = str(modlist.get("display") or modlist.get("source") or "")
         rows = (
             ("Operation", "Redeploy"),
             ("Result", final_state),
             ("Profile", str(profile_name)),
             ("Game root", str(game_root)),
+            ("Archive modlist source", modlist_display or "unchanged"),
             ("Added", format_int(adds)),
             ("Replaced", format_int(replaces)),
             ("Repaired links", format_int(repairs)),
@@ -434,16 +682,25 @@ def build_result_summary(
             ("No-op", format_int(noops)),
             ("New backups", format_int(backups)),
             ("Generated files", format_int(generated)),
+            ("Runtime overwrites", format_int(runtime_overwrites)),
+            ("Staged files reused", format_int(runtime_reused)),
+            ("Kept deleted", format_int(runtime_kept)),
+            ("Keep Deleted -> Overwrite (modified)", format_int(runtime_mapped)),
+            ("Runtime backups", format_int(runtime_backups)),
             ("Conflicts", format_int(len(conflicts))),
             ("Elapsed", format_duration(elapsed_seconds)),
         )
         warnings: List[str] = []
         if conflicts:
             warnings.append(f"{format_int(len(conflicts))} file(s) could not be reconciled and were left in place.")
+        if fallback_warnings:
+            warnings.append(f"{format_int(len(fallback_warnings))} fallback exposure warning(s) for kept-deleted files.")
+        warnings.extend(_modlist_warnings(modlist))
         lines = [
             "Redeploy Result Details",
             f"State before: {state_before}",
             f"State after: {final_state}",
+            f"Archive modlist source: {modlist_display or 'unchanged'}",
             f"Added: {format_int(adds)}",
             f"Replaced: {format_int(replaces)}",
             f"Repaired links: {format_int(repairs)}",
@@ -451,10 +708,18 @@ def build_result_summary(
             f"No-op: {format_int(noops)}",
             f"New backups: {format_int(backups)}",
             f"Generated files: {format_int(generated)}",
+            f"Runtime overwrites: {format_int(runtime_overwrites)}",
+            f"Staged files reused: {format_int(runtime_reused)}",
+            f"Kept deleted: {format_int(runtime_kept)}",
+            f"Keep Deleted -> Overwrite (modified): {format_int(runtime_mapped)}",
+            f"Runtime backups: {format_int(runtime_backups)}",
             f"Elapsed: {format_duration(elapsed_seconds)}",
         ]
         _conflict_paths(lines, "Conflicts", conflicts)
         _conflict_paths(lines, "Recovered targets", recovered)
+        _conflict_paths(lines, "Kept deleted fallback warnings",
+                        [f"{item.get('key')}: {item.get('warning')}" if isinstance(item, dict) else str(item)
+                         for item in fallback_warnings])
         return ResultModel(
             title="Redeploy Complete",
             subtitle="Only the files that differed from the deployed manifest were updated.",
@@ -466,16 +731,21 @@ def build_result_summary(
     if operation_name == "deploy":
         placed = int(payload.get("placed", 0) or 0)
         hardlinks = int(payload.get("hardlinks", 0) or 0)
+        copies = int(payload.get("copies", 0) or 0)
         fallback = int(payload.get("fallback_copies", 0) or 0)
         backups = int(payload.get("backups", 0) or 0)
         generated = int(payload.get("generated", 0) or 0)
         final_state = str(payload.get("state") or state_after or "Deployed")
+        modlist = _safe_dict(payload.get("modlist"))
+        modlist_display = str(modlist.get("display") or modlist.get("source") or "")
         rows = (
             ("Operation", "Deploy"),
             ("Result", final_state),
             ("Profile", str(profile_name)),
             ("Game root", str(game_root)),
+            ("Archive modlist source", modlist_display or "auto-generated"),
             ("Hardlinked", format_int(hardlinks)),
+            ("Copied", format_int(copies)),
             ("Fallback copies", format_int(fallback)),
             ("Vanilla backups", format_int(backups)),
             ("Generated files", format_int(generated)),
@@ -486,8 +756,10 @@ def build_result_summary(
             "Deploy Result Details",
             f"State before: {state_before}",
             f"State after: {final_state}",
+            f"Archive modlist source: {modlist_display or 'auto-generated'}",
             f"Files placed: {format_int(placed)}",
             f"Hardlinked: {format_int(hardlinks)}",
+            f"Copied: {format_int(copies)}",
             f"Fallback copies: {format_int(fallback)}",
             f"Vanilla backups: {format_int(backups)}",
             f"Generated files: {format_int(generated)}",
@@ -495,7 +767,7 @@ def build_result_summary(
         ]
         return ResultModel(
             title="Deploy Complete",
-            subtitle="The active profile is deployed into the game root with hardlinks.",
+            subtitle="The active profile is deployed into the game root with hardlinks and copied mutable files.",
             rows=rows,
             warnings=(),
             details="\n".join(lines),
@@ -519,6 +791,7 @@ def build_result_summary(
     samefile_skipped = _safe_list(payload.get("samefile_skipped"))
     sweep_failures = _safe_list(payload.get("sweep_failures"))
     sweep_skipped = payload.get("sweep_skipped")
+    runtime_replaced = _safe_list(payload.get("runtime_replaced"))
     rows = (
         ("Operation", "Restore"),
         ("Result", final_state),
@@ -527,6 +800,7 @@ def build_result_summary(
         ("Removed deployed files", format_int(removed)),
         ("Restored vanilla backups", format_int(restored)),
         ("Harvested to overwrite", format_int(harvested)),
+        ("Runtime-replaced overwrite copies", format_int(len(runtime_replaced))),
         ("Generated files removed", format_int(generated_removed)),
         ("Generated files saved", format_int(generated_saved)),
         ("Empty folders removed", format_int(removed_dirs)),
@@ -560,6 +834,7 @@ def build_result_summary(
         f"Harvested to overwrite: {format_int(harvested)}",
         f"Generated files removed: {format_int(generated_removed)}",
         f"Generated files saved: {format_int(generated_saved)}",
+        f"Runtime-replaced overwrite copies: {format_int(len(runtime_replaced))}",
         f"Empty folders removed: {format_int(removed_dirs)}",
         f"Skipped noise items: {format_int(ignored)}",
         f"Protected items skipped: {format_int(whitelisted)}",

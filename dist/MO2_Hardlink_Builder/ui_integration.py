@@ -20,6 +20,7 @@ from .qt_compat import (
     TOOL_BUTTON_MENU_BUTTON_POPUP,
     TOOL_BUTTON_TEXT_BESIDE_ICON,
 )
+from .controller.external_rules import load_rules
 from .controller.game_integration import (
     PLUGIN_ROOT,
     build_engine,
@@ -28,6 +29,7 @@ from .controller.game_integration import (
     state_dir_for,
 )
 from .controller.ui_dialogs import (
+    ExternalRulesDialog,
     HarvestFilterDialog,
     PreviewDialog,
     ResultDialog,
@@ -37,6 +39,7 @@ from .controller.ui_dialogs import (
 from .controller.ui_format import (
     build_deploy_preview,
     build_dry_run_preview,
+    build_reconcile_preview,
     build_report_payload,
     build_restore_preview,
     build_result_summary,
@@ -281,6 +284,7 @@ class HardlinkController:
             ("open_state", "Open State Folder", self.open_state_folder),
             ("open_game", "Open Game Root", self.open_game_root),
             ("filter", "Harvest Filter...", self.open_filter_dialog),
+            ("rules", "External Rules...", self.open_external_rules),
             ("report", "Last Operation Report...", self.open_last_report),
             ("launch", "Launch Directly", self.launch_direct),
         )
@@ -552,7 +556,7 @@ class HardlinkController:
             return
         if self._toolbar_state.state not in ("Deployed", "Dirty"):
             return
-        self._start_reconcile()
+        self._start_reconcile_review()
 
     def schedule_refresh(self) -> None:
         if self.main_window is None:
@@ -734,16 +738,46 @@ class HardlinkController:
             context=context,
         )
 
-    def _start_reconcile(self) -> None:
+    def _start_reconcile_review(self) -> None:
+        if self._busy:
+            return
+        context = self._current_context()
+        if context is None:
+            return
+
+        def fn():
+            return build_engine(self.organizer).reconcile_preview()
+
+        def done(plan):
+            rules = load_rules(Path(context.state_dir) / "external_rules.json")
+            model = build_reconcile_preview(
+                plan, context.profile_name, context.game_root, context.state, rules
+            )
+            dialog = PreviewDialog(model, self.main_window)
+            dialog.exec()
+            if dialog.choice != "confirm":
+                return
+            resolutions = dialog.review_state.apply_resolutions() if dialog.review_state else {}
+            self._start_reconcile(resolutions)
+
+        self._run_progress(
+            "Preparing Redeploy Review",
+            fn,
+            BusyProgressTracker("Scanning deployment changes"),
+            on_success=done,
+        )
+
+    def _start_reconcile(self, resolutions=None) -> None:
         if self._busy:
             return
         context = self._current_context()
         if context is None:
             return
         tracker = BusyProgressTracker("Reconciling changed files")
+        choices = dict(resolutions or {})
 
         def fn():
-            return build_engine(self.organizer).reconcile()
+            return build_engine(self.organizer).reconcile(resolutions=choices)
 
         self._run_progress(
             "Redeploy in Progress",
@@ -923,6 +957,15 @@ class HardlinkController:
         if self._busy:
             return
         dialog = HarvestFilterDialog(PLUGIN_ROOT / "harvest_filters.txt", self.main_window)
+        dialog.exec()
+
+    def open_external_rules(self) -> None:
+        if self._busy:
+            return
+        context = self._current_context()
+        if context is None:
+            return
+        dialog = ExternalRulesDialog(Path(context.state_dir) / "external_rules.json", self.main_window)
         dialog.exec()
 
     def open_last_report(self) -> None:
