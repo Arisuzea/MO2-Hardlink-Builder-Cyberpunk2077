@@ -14,7 +14,7 @@ from .baseline import (
     prune_empty_dirs,
     scan_game_tree,
 )
-from .path_utils import ensure_long_path, is_same_file
+from .path_utils import ensure_long_path, is_same_file, normalize_key
 from .scanner import link_method_for_key
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -137,6 +137,13 @@ class RestoreEngine:
     def _identity_matches(self, target: Path, info: dict) -> bool:
         return identity_matches(target, info)
 
+    def _has_restorable_backup(self, key, backups) -> bool:
+        binfo = (backups or {}).get(key)
+        if not isinstance(binfo, dict):
+            return False
+        backup_rel = binfo.get("backupPath") or f"backups/{key}"
+        return (self.state_dir / backup_rel).is_file()
+
     def _restore_copy_target(self, key, info, target, result, recovery_root, reports_dir, stamp, remember_parents):
         rel_target = info.get("preferredPath", key)
         ow_dest = self.overwrite_dir / rel_target
@@ -206,6 +213,8 @@ class RestoreEngine:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         recovery_root = reports_dir / f"overwrite-conflicts-{stamp}"
         deploy_parent_dirs = set()
+        baseline = load_baseline(self.state_dir)
+        baseline_keys = set((baseline or {}).get("files") or {})
 
         def remember_parents(target: Path):
             try:
@@ -222,6 +231,10 @@ class RestoreEngine:
             if not target.exists():
                 continue
             if not target.is_file():
+                result["identity_conflicts"].append(key)
+                continue
+            if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
+                # Baseline file with no backup is not ours to unlink.
                 result["identity_conflicts"].append(key)
                 continue
             if link_method_for_key(key) == "copy":
@@ -306,7 +319,6 @@ class RestoreEngine:
             result["restored"] += 1
 
         # 4. Clean-baseline sweep: move every untracked game file to overwrite.
-        baseline = load_baseline(self.state_dir)
         if baseline is None:
             result["sweep_skipped"] = "baseline-missing"
             result["harvest_skipped"] = True

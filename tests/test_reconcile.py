@@ -1,5 +1,6 @@
 """Phase 1 reconcile tests: diff-based redeploy on a staging fixture."""
 
+import json
 import os
 import sys
 import unittest
@@ -13,7 +14,7 @@ if str(PLUGIN) not in sys.path:
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-from tests.test_phase1 import Fixture  # noqa: E402
+from tests.test_phase1 import Fixture, sha256  # noqa: E402
 
 RCF_KEY = "r6/storages/redscriptconfigframework/1stncbank.json"
 RCF_REL = "r6/storages/RedscriptConfigFramework/1stNCBank.json"
@@ -226,6 +227,188 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(engine.status()["state"], "Dirty")
         result = engine.reconcile()
         self.assertEqual(engine.status()["state"], "Deployed")
+
+    def test_byte_identical_baseline_copy_collisions_stay_skipped_and_survive_restore(self):
+        rels = {
+            "bin/x64/Cyberpunk2077.exe": "exe",
+            "r6/cache/tweakdb.bin": "tweak",
+            "r6/cache/tweakdb_ep1.bin": "ep1",
+            "r6/cache/final.redscripts": "cache",
+        }
+        for rel, text in rels.items():
+            self.f.write_game(rel, text)
+            self.f.write_mod("ModA", rel, text)
+        engine = self.f.engine()
+        before = {
+            rel: ((self.f.game / rel).stat().st_ino, (self.f.game / rel).read_bytes())
+            for rel in rels
+        }
+        result = engine.deploy()
+        self.assertEqual(result["state"], "Deployed")
+        self.assertEqual(engine.status()["state"], "Deployed")
+        manifest = engine.read_manifest()
+        for rel in rels:
+            self.assertNotIn(rel.lower(), manifest["entries"])
+        preview = engine.reconcile_preview()
+        self.assertEqual(preview["counts"]["adds"], 0)
+        self.assertEqual(preview["external"], [])
+        self.assertGreaterEqual(preview["counts"]["noops"], 4)
+        self.assertEqual(engine.pending_diff(), [])
+        rec = engine.reconcile()
+        self.assertEqual(rec["adds"], 0)
+        self.assertEqual(rec["conflicts"], [])
+        self.assertGreaterEqual(rec["skippedIdentical"], 4)
+        self.assertEqual(engine.status()["state"], "Deployed")
+        manifest = engine.read_manifest()
+        for rel in rels:
+            target = self.f.game / rel
+            self.assertNotIn(rel.lower(), manifest["entries"])
+            self.assertEqual(target.stat().st_ino, before[rel][0])
+            self.assertEqual(target.read_bytes(), before[rel][1])
+        engine.restore()
+        for rel in rels:
+            target = self.f.game / rel
+            self.assertTrue(target.is_file(), rel)
+            self.assertEqual(target.read_bytes(), before[rel][1])
+
+    def test_byte_identical_baseline_hardlink_collision_stays_skipped_and_survives_restore(self):
+        rel = "archive/pc/mod/vanilla.bin"
+        text = "vanilla-bytes"
+        self.f.write_game(rel, text)
+        self.f.write_mod("ModA", rel, text)
+        target = self.f.game / rel
+        original_ino = target.stat().st_ino
+        engine = self.f.engine()
+        engine.deploy()
+        manifest = engine.read_manifest()
+        self.assertNotIn(rel.lower(), manifest["entries"])
+        preview = engine.reconcile_preview()
+        self.assertEqual(preview["counts"]["adds"], 0)
+        self.assertEqual(preview["external"], [])
+        self.assertGreaterEqual(preview["counts"]["noops"], 1)
+        self.assertEqual(engine.pending_diff(), [])
+        self.assertEqual(engine.status()["state"], "Deployed")
+        rec = engine.reconcile()
+        self.assertEqual(rec["adds"], 0)
+        self.assertGreaterEqual(rec["skippedIdentical"], 1)
+        self.assertEqual(target.stat().st_ino, original_ino)
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+        self.assertNotIn(rel.lower(), engine.read_manifest()["entries"])
+        engine.restore()
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+
+    def test_same_size_same_mtime_different_content_is_backed_up_and_restored(self):
+        engine = self.f.engine()
+        engine.deploy()
+        target = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        source = self.f.mods / "ModA/bin/x64/Cyberpunk2077.exe"
+        self.f.write_mod("ModA", "bin/x64/Cyberpunk2077.exe", "mod")
+        st = target.stat()
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(source.stat().st_size, target.stat().st_size)
+        self.assertEqual(source.stat().st_mtime_ns, target.stat().st_mtime_ns)
+        preview = engine.reconcile_preview()
+        self.assertEqual(preview["counts"]["adds"], 1)
+        self.assertEqual(preview["external"], [])
+        result = engine.reconcile()
+        self.assertEqual(result["adds"], 1)
+        self.assertEqual(result["backups"], 1)
+        self.assertEqual(target.read_text(encoding="utf-8"), "mod")
+        backup = self.f.state / "backups/bin/x64/cyberpunk2077.exe"
+        self.assertEqual(backup.read_text(encoding="utf-8"), "exe")
+        engine.restore()
+        self.assertEqual(target.read_text(encoding="utf-8"), "exe")
+        self.assertFalse(backup.exists())
+
+    def test_mod_switches_from_byte_identical_to_different_version_on_redeploy(self):
+        self.f.write_mod("ModA", "bin/x64/Cyberpunk2077.exe", "exe")
+        engine = self.f.engine()
+        engine.deploy()
+        target = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        self.assertNotIn("bin/x64/cyberpunk2077.exe", engine.read_manifest()["entries"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "exe")
+        self.f.write_mod("ModA", "bin/x64/Cyberpunk2077.exe", "modded!")
+        preview = engine.reconcile_preview()
+        self.assertEqual(preview["counts"]["adds"], 1)
+        self.assertEqual(preview["external"], [])
+        result = engine.reconcile()
+        self.assertEqual(result["adds"], 1)
+        self.assertEqual(result["backups"], 1)
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(target.read_text(encoding="utf-8"), "modded!")
+        backup = self.f.state / "backups/bin/x64/cyberpunk2077.exe"
+        self.assertEqual(backup.read_text(encoding="utf-8"), "exe")
+        engine.restore()
+        self.assertEqual(target.read_text(encoding="utf-8"), "exe")
+        self.assertFalse(backup.exists())
+
+    def test_migrate_baseline_hardlink_without_backup_creates_backup_first(self):
+        engine = self.f.engine()
+        engine.deploy()
+        target = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        source = self.f.mods / "ModA/bin/x64/Cyberpunk2077.exe"
+        self.f.write_mod("ModA", "bin/x64/Cyberpunk2077.exe", "modded!")
+        manifest = engine.read_manifest()
+        key = "bin/x64/cyberpunk2077.exe"
+        st = target.stat()
+        manifest["entries"][key] = {
+            "source": str(source), "mod": "ModA",
+            "preferredPath": "bin/x64/Cyberpunk2077.exe",
+            "size": st.st_size, "mtime_ns": st.st_mtime_ns, "priority": 0,
+            "method": "hardlink", "backup": None,
+            "targetSha256": sha256(target), "targetSize": st.st_size,
+            "targetMtimeNs": st.st_mtime_ns,
+        }
+        manifest.setdefault("backups", {}).pop(key, None)
+        (self.f.state / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        preview = engine.reconcile_preview()
+        self.assertEqual(preview["counts"]["migrations"], 1)
+        result = engine.reconcile()
+        self.assertEqual(result["replaces"], 1)
+        self.assertEqual(result["backups"], 1)
+        backup = self.f.state / "backups/bin/x64/cyberpunk2077.exe"
+        self.assertEqual(backup.read_text(encoding="utf-8"), "exe")
+        self.assertEqual(target.read_text(encoding="utf-8"), "modded!")
+        entry = engine.read_manifest()["entries"][key]
+        self.assertEqual(entry["method"], "copy")
+        self.assertEqual(entry["backup"], key)
+        engine.restore()
+        self.assertEqual(target.read_text(encoding="utf-8"), "exe")
+        self.assertFalse(backup.exists())
+
+    def test_restore_refuses_backup_less_baseline_entries_copy_and_hardlink(self):
+        self.f.write_game("archive/pc/mod/keep.bin", "keep")
+        engine = self.f.engine()
+        engine.deploy()
+        manifest = engine.read_manifest()
+        exe_target = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        keep_target = self.f.game / "archive/pc/mod/keep.bin"
+        keys = {
+            "bin/x64/cyberpunk2077.exe": ("copy", exe_target),
+            "archive/pc/mod/keep.bin": ("hardlink", keep_target),
+        }
+        entries = manifest.setdefault("entries", {})
+        backups = manifest.setdefault("backups", {})
+        for key, (method, target) in keys.items():
+            backups.pop(key, None)
+            entries[key] = {
+                "source": str(self.f.mods / "ModA" / target.relative_to(self.f.game)),
+                "mod": "ModA",
+                "preferredPath": target.relative_to(self.f.game).as_posix(),
+                "size": target.stat().st_size,
+                "mtime_ns": target.stat().st_mtime_ns,
+                "priority": 0,
+                "method": method,
+                "backup": None,
+            }
+        (self.f.state / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        result = engine.restore()
+        for key, (_method, target) in keys.items():
+            self.assertIn(key, result["identity_conflicts"])
+            self.assertTrue(target.is_file(), key)
+        self.assertEqual(exe_target.read_text(encoding="utf-8"), "exe")
+        self.assertEqual(keep_target.read_text(encoding="utf-8"), "keep")
 
     def test_reconcile_requires_deployment_and_restore_still_works(self):
         engine = self.f.engine()

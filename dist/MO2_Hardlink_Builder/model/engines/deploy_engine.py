@@ -20,6 +20,7 @@ from ..state import (
     save_state,
 )
 from .baseline import (
+    BASELINE_FILE,
     baseline_exists,
     baseline_stale_reason,
     capture_baseline,
@@ -98,6 +99,40 @@ class DeploymentEngine:
 
     def _harvest_filter(self):
         return HarvestFilter.load(self.harvest_filter_path)
+
+    def _baseline_file_keys(self):
+        path = self.state_dir / BASELINE_FILE
+        try:
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return set()
+        cached = getattr(self, "_baseline_keys_cache", None)
+        if cached and cached[0] == sig:
+            return cached[1]
+        data = load_baseline(self.state_dir)
+        keys = set((data or {}).get("files") or {})
+        self._baseline_keys_cache = (sig, keys)
+        return keys
+
+    def _has_backup(self, key, backups):
+        binfo = (backups or {}).get(key)
+        if not isinstance(binfo, dict):
+            return False
+        backup_rel = binfo.get("backupPath") or f"backups/{key}"
+        return (self.state_dir / backup_rel).is_file()
+
+    def _files_identical(self, source, target):
+        source = Path(source)
+        target = Path(target)
+        try:
+            if not source.is_file() or not target.is_file():
+                return False
+            if source.stat().st_size != target.stat().st_size:
+                return False
+            return sha256_file(source) == sha256_file(target)
+        except OSError:
+            return False
 
     def _game_exe_path(self) -> Path:
         return self.game_root / self.game_executable
@@ -688,6 +723,8 @@ class DeploymentEngine:
         ops = []
         external = []
         new_by_key = {}
+        baseline_keys = self._baseline_file_keys()
+        backups = manifest.get("backups") or {}
         for key in sorted(keys):
             old = old_entries.get(key)
             new = new_entries.get(key)
@@ -696,9 +733,24 @@ class DeploymentEngine:
             if old is None:
                 item = dict(new)
                 item["method"] = link_method_for_key(key)
+                target = self.game_root / item["preferredPath"]
+                if target.exists():
+                    if not target.is_file():
+                        ops.append((key, "conflict", None, item, None))
+                        continue
+                    if self._files_identical(Path(item["source"]), target):
+                        # Identical existing file stays unmanaged so Restore cannot own a baseline path.
+                        ops.append((key, "skip", None, item, None))
+                        continue
                 new_by_key[key] = item
                 ops.append((key, "add", None, item, None))
                 continue
+            if key in baseline_keys and not self._has_backup(key, backups):
+                target = self.game_root / old.get("preferredPath", key)
+                if new is None or (target.is_file() and self._files_identical(Path(new["source"]), target)):
+                    # Legacy baseline entry without a backup: release ownership before Restore touches it.
+                    ops.append((key, "skip", old, new, None))
+                    continue
             if new is None:
                 extra = None
                 if link_method_for_key(key) == "copy":
@@ -811,7 +863,7 @@ class DeploymentEngine:
                 counts["removes"] += 1
             elif op == "migrate":
                 counts["migrations"] += 1
-            elif op == "noop":
+            elif op == "noop" or op == "skip":
                 counts["noops"] += 1
             elif op == "conflict":
                 counts["replaces"] += 0
@@ -839,7 +891,7 @@ class DeploymentEngine:
             return []
         desired = self._scan_desired(manifest)
         plan = self._plan_reconcile(manifest, desired, target_paths)
-        pending = [key for key, op, _old, _new, _extra in plan["ops"] if op != "noop"]
+        pending = [key for key, op, _old, _new, _extra in plan["ops"] if op not in ("noop", "skip")]
         pending.extend(row["key"] for row in plan["external"] if row.get("sourceChanged"))
         if plan["check_generated"] and plan["generated_changed"]:
             pending.append(GENERATED_MODLIST)
@@ -858,8 +910,14 @@ class DeploymentEngine:
             if key in keys
         ]
 
-    def _adopt_existing(self, item, target, method=None):
+    def _adopt_existing(self, item, target, method=None, baseline_keys=None, backups=None):
         st = os.stat(ensure_long_path(target))
+        key = normalize_key(item.get("preferredPath", ""))
+        if baseline_keys is None:
+            baseline_keys = self._baseline_file_keys()
+        if key in baseline_keys and not self._has_backup(key, backups):
+            # Without a real backup, adoption would let Restore unlink a baseline-owned file.
+            raise RuntimeError(f"Refusing to adopt baseline file without a backup: {item.get('preferredPath')}")
         desired_method = method or item.get("method") or link_method_for_key(item.get("preferredPath", ""))
         if desired_method == "copy":
             source = Path(item["source"])
@@ -1215,12 +1273,14 @@ class DeploymentEngine:
                 "runtimeKeepMapped": 0, "runtimeBackups": 0, "runtimeDeleted": 0,
                 "runtimeReplaced": 0, "mappedKeys": [], "reflagged": [],
                 "deletedFallbackWarnings": [],
+                "skippedIdentical": 0, "releasedBaseline": [],
                 "modlist": desired.get("modlist") or {},
             }
             entries = manifest.setdefault("entries", {})
             backups = manifest.setdefault("backups", {})
+            baseline_keys = self._baseline_file_keys()
             journal = self.state_dir / "reconcile-journal.json"
-            journal_ops = [[key, op] for key, op, _old, _new, _extra in plan["ops"] if op not in ("noop",)]
+            journal_ops = [[key, op] for key, op, _old, _new, _extra in plan["ops"] if op not in ("noop", "skip")]
             journal_ops.extend([[row["key"], "external:" + row["status"]] for row in plan["external"]])
             atomic_write_json(journal, {
                 "timestamp": now_iso(),
@@ -1255,43 +1315,41 @@ class DeploymentEngine:
                         continue
 
                     op, old, new, extra = op_by_key[key]
+                    if op == "skip":
+                        if old is not None:
+                            entries.pop(key, None)
+                            result["releasedBaseline"].append(key)
+                        result["skippedIdentical"] += 1
+                        result["noops"] += 1
+                        continue
+
                     if op == "noop":
                         item = dict(new)
-                        item["backup"] = key if key in backups else None
-                        self._adopt_existing(item, self.game_root / item["preferredPath"], new.get("method"))
+                        item["backup"] = key if self._has_backup(key, backups) else None
+                        self._adopt_existing(
+                            item, self.game_root / item["preferredPath"], new.get("method"),
+                            baseline_keys=baseline_keys, backups=backups,
+                        )
                         entries[key] = item
                         result["noops"] += 1
                         continue
 
                     if op == "add":
                         item = dict(new)
-                        item["backup"] = key if key in backups else None
+                        item["backup"] = key if self._has_backup(key, backups) else None
                         target = self.game_root / item["preferredPath"]
                         if target.exists():
                             if not target.is_file():
                                 result["conflicts"].append(key)
                                 continue
-                            if is_same_file(target, item["source"]):
-                                if item.get("method") == "copy":
-                                    self._place_entry(item)
-                                    entries[key] = item
-                                    result["adds"] += 1
-                                    continue
-                                self._adopt_existing(item, target, item.get("method"))
-                                entries[key] = item
-                                result["adds"] += 1
+                            if self._files_identical(Path(item["source"]), target):
+                                # Match Deploy identical-collision behavior instead of taking ownership.
+                                result["skippedIdentical"] += 1
+                                result["noops"] += 1
                                 continue
                             if key in backups:
                                 result["conflicts"].append(key)
                                 continue
-                            try:
-                                if sha256_file(target) == sha256_file(Path(item["source"])):
-                                    self._adopt_existing(item, target, item.get("method"))
-                                    entries[key] = item
-                                    result["adds"] += 1
-                                    continue
-                            except OSError:
-                                pass
                             self._backup_existing(key, target, backups, result)
                             item["backup"] = key
                         self._place_entry(item)
@@ -1301,12 +1359,16 @@ class DeploymentEngine:
 
                     if op == "replace":
                         item = dict(new)
-                        item["backup"] = key if key in backups else None
+                        item["backup"] = key if self._has_backup(key, backups) else old.get("backup")
                         target = self.game_root / item["preferredPath"]
-                        if item.get("method") == "copy":
-                            if target.exists() and not target.is_file():
+                        if target.exists():
+                            if not target.is_file():
                                 result["conflicts"].append(key)
                                 continue
+                            if key in baseline_keys and not self._has_backup(key, backups):
+                                self._backup_existing(key, target, backups, result)
+                                item["backup"] = key
+                        if item.get("method") == "copy":
                             if target.exists():
                                 remove_file(target)
                                 removed_targets.append(target)
@@ -1315,11 +1377,11 @@ class DeploymentEngine:
                             result["replaces"] += 1
                             continue
                         if target.exists():
-                            if not target.is_file():
-                                result["conflicts"].append(key)
-                                continue
                             if is_same_file(target, item["source"]):
-                                self._adopt_existing(item, target, item.get("method"))
+                                self._adopt_existing(
+                                    item, target, item.get("method"),
+                                    baseline_keys=baseline_keys, backups=backups,
+                                )
                                 entries[key] = item
                                 result["replaces"] += 1
                                 continue
@@ -1336,11 +1398,15 @@ class DeploymentEngine:
                     if op == "migrate":
                         item = dict(new)
                         item["method"] = "copy"
-                        item["backup"] = key if key in backups else None
+                        item["backup"] = key if self._has_backup(key, backups) else old.get("backup")
                         target = self.game_root / item["preferredPath"]
-                        if target.exists() and not target.is_file():
-                            result["conflicts"].append(key)
-                            continue
+                        if target.exists():
+                            if not target.is_file():
+                                result["conflicts"].append(key)
+                                continue
+                            if key in baseline_keys and not self._has_backup(key, backups):
+                                self._backup_existing(key, target, backups, result)
+                                item["backup"] = key
                         self._place_entry(item)
                         entries[key] = item
                         result["replaces"] += 1
@@ -1348,12 +1414,16 @@ class DeploymentEngine:
 
                     if op == "repair":
                         item = dict(new)
-                        item["backup"] = key if key in backups else None
+                        item["backup"] = key if self._has_backup(key, backups) else old.get("backup")
                         target = self.game_root / item["preferredPath"]
                         if target.exists():
                             if not target.is_file():
                                 result["conflicts"].append(key)
                                 continue
+                            if key in baseline_keys and not self._has_backup(key, backups):
+                                self._backup_existing(key, target, backups, result)
+                                item["backup"] = key
+                        if target.exists():
                             if not is_same_file(target, item["source"]):
                                 if identity_matches(target, old):
                                     remove_file(target)
@@ -1372,6 +1442,11 @@ class DeploymentEngine:
 
                     if op == "remove":
                         target = self.game_root / old.get("preferredPath", key)
+                        if key in baseline_keys and not self._has_backup(key, backups):
+                            entries.pop(key, None)
+                            result["releasedBaseline"].append(key)
+                            result["removes"] += 1
+                            continue
                         if target.exists():
                             if not target.is_file():
                                 result["conflicts"].append(key)
@@ -1511,6 +1586,7 @@ class DeploymentEngine:
                 return result
             entries = manifest.setdefault("entries", {})
             backups = manifest.setdefault("backups", {})
+            baseline_keys = set((baseline or {}).get("files") or {})
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             conflict_root = self.state_dir / "reports" / f"overwrite-conflicts-{stamp}"
             changed = False
@@ -1528,7 +1604,10 @@ class DeploymentEngine:
                             "backup": key if key in backups else None,
                             "method": link_method_for_key(key),
                         }
-                        self._adopt_existing(item, src, link_method_for_key(key))
+                        self._adopt_existing(
+                            item, src, link_method_for_key(key),
+                            baseline_keys=baseline_keys, backups=backups,
+                        )
                         entries[key] = item
                         result["samefile"].append(key)
                         changed = True
