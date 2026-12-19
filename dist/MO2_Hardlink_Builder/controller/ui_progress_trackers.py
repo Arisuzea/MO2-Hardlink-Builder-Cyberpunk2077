@@ -68,6 +68,10 @@ class DeployProgressTracker:
             self.game_root / str(_safe_dict(info).get("preferredPath", key))
             for key, info in entries.items()
         ]
+        self.hardlink_count = sum(
+            1 for info in entries.values() if _safe_dict(info).get("method", "hardlink") != "copy"
+        )
+        self.copy_count = len(self.entries) - self.hardlink_count
         self.backups: List[Path] = []
         for key, info in backups.items():
             rel = str(_safe_dict(info).get("backupPath") or f"backups/{key}")
@@ -119,7 +123,10 @@ class DeployProgressTracker:
         if self.backup_index < len(self.backups):
             label = f"Backing up vanilla files: {format_int(self.backup_index)} / {format_int(len(self.backups))} files"
         elif self.entry_index < len(self.entries):
-            label = f"Creating hardlinks: {format_int(self.entry_index)} / {format_int(len(self.entries))} files"
+            label = (
+                f"Placing files: {format_int(self.entry_index)} / {format_int(len(self.entries))} files "
+                f"(hardlinks {format_int(self.hardlink_count)}, copies {format_int(self.copy_count)})"
+            )
         elif self.generated_index < len(self.generated):
             label = f"Generating modlist.txt: {format_int(self.generated_index)} / {format_int(len(self.generated))} files"
         elif not snapshot_done:

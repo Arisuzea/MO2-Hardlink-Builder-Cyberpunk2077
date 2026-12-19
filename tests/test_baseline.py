@@ -67,44 +67,81 @@ class BaselineTests(unittest.TestCase):
         self.assertTrue(self.baseline_path().is_file())
         self.assertGreater(result["files"], 0)
 
-    def test_restore_moves_logs_dumps_and_configs_to_overwrite(self):
+    def test_restore_ignores_noise_and_moves_runtime_configs_to_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
-        runtime = {
+        noise = {
             "r6/logs/run.log": "log",
             "bin/x64/crash.dmp": "dump",
-            "r6/config/runtime.txt": "config",
             "red4ext/logs/runtime.txt": "red4ext log",
+            "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3-journal": "journal",
         }
-        for rel, text in runtime.items():
+        runtime = {
+            "r6/config/runtime.txt": "config",
+            "r6/storages/RedscriptConfigFramework/Runtime.json": "state",
+        }
+        for rel, text in {**noise, **runtime}.items():
             self.f.write_game(rel, text)
         result = engine.restore()
         self.assertEqual(result.get("sweep_skipped"), None)
         for rel, text in runtime.items():
             self.assertFalse((self.f.game / rel).exists(), rel)
             self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text)
+        for rel, text in noise.items():
+            self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), text, rel)
+            self.assertFalse((self.f.overwrite / rel).exists(), rel)
         self.assertGreaterEqual(result["harvested"], len(runtime))
+
+    def test_baseline_capture_ignores_noise_files(self):
+        self.f.write_game("r6/logs/pre-existing.log", "log")
+        self.f.write_game("r6/config/vanilla.txt", "vanilla")
+        engine = self.f.engine()
+        engine.deploy()
+        baseline = self.read_baseline()
+        self.assertIn("r6/config/vanilla.txt", baseline["files"])
+        self.assertNotIn("r6/logs/pre-existing.log", baseline["files"])
 
     def test_restore_keeps_baseline_dirs_and_prunes_runtime_dirs(self):
         vanilla_dir = self.f.game / "VanillaEmpty"
         vanilla_dir.mkdir(parents=True, exist_ok=True)
         engine = self.f.engine()
         engine.deploy()
-        self.f.write_game("r6/runtime_only/file.log", "x")
+        self.f.write_game("r6/runtime_only/file.txt", "x")
         engine.restore()
         self.assertTrue(vanilla_dir.is_dir())
         self.assertFalse((self.f.game / "r6/runtime_only").exists())
-        self.assertTrue((self.f.overwrite / "r6/runtime_only/file.log").is_file())
+        self.assertTrue((self.f.overwrite / "r6/runtime_only/file.txt").is_file())
+
+    def test_exit_sweep_ignores_noise_files_untouched_in_game_root(self):
+        engine = self.f.engine()
+        engine.deploy()
+        noise = {
+            "r6/logs/run.log": "log",
+            "bin/x64/crash.dmp": "dump",
+            "bin/x64/plugins/advancedcrashreporter/reports/report.txt": "report",
+            "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3-wal": "wal",
+            "r6/config/scratch.tmp": "tmp",
+        }
+        for rel, text in noise.items():
+            self.f.write_game(rel, text)
+        result = engine.sweep_runtime_files()
+        self.assertEqual(result["captured"], 0)
+        self.assertEqual(result["conflicts"], [])
+        manifest = engine.read_manifest()
+        for rel, text in noise.items():
+            self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), text, rel)
+            self.assertFalse((self.f.overwrite / rel).exists(), rel)
+            self.assertNotIn(rel.lower(), manifest["entries"])
 
     def test_exit_sweep_captures_to_overwrite_links_back_and_updates_manifest(self):
         engine = self.f.engine()
         engine.deploy()
-        self.f.write_game("r6/logs/run.log", "log")
         self.f.write_game("r6/config/gen.txt", "gen")
+        self.f.write_game("r6/config/gen2.txt", "gen2")
         result = engine.sweep_runtime_files()
         self.assertEqual(result["captured"], 2)
         manifest = engine.read_manifest()
-        for rel in ("r6/logs/run.log", "r6/config/gen.txt"):
+        for rel in ("r6/config/gen.txt", "r6/config/gen2.txt"):
             game_file = self.f.game / rel
             over_file = self.f.overwrite / rel
             self.assertTrue(game_file.is_file(), rel)
@@ -115,8 +152,8 @@ class BaselineTests(unittest.TestCase):
             self.assertEqual(Path(entry["source"]), over_file)
         self.assertEqual(engine.status()["state"], "Deployed")
         engine.restore()
-        self.assertFalse((self.f.game / "r6/logs/run.log").exists())
-        self.assertTrue((self.f.overwrite / "r6/logs/run.log").is_file())
+        self.assertFalse((self.f.game / "r6/config/gen.txt").exists())
+        self.assertTrue((self.f.overwrite / "r6/config/gen.txt").is_file())
         self.assertTrue(self.baseline_path().is_file())
 
     def test_exit_sweep_gate_and_stale_baseline(self):
@@ -196,15 +233,15 @@ class BaselineTests(unittest.TestCase):
     def test_manual_overwrite_delete_then_redeploy_unlinks_game_copy(self):
         engine = self.f.engine()
         engine.deploy()
-        self.f.write_game("r6/logs/runtime.log", "log")
+        self.f.write_game("r6/config/runtime.txt", "runtime")
         result = engine.sweep_runtime_files()
         self.assertEqual(result["captured"], 1)
-        (self.f.overwrite / "r6/logs/runtime.log").unlink()
-        self.assertTrue((self.f.game / "r6/logs/runtime.log").is_file())
-        result = engine.reconcile(["r6/logs/runtime.log"])
+        (self.f.overwrite / "r6/config/runtime.txt").unlink()
+        self.assertTrue((self.f.game / "r6/config/runtime.txt").is_file())
+        result = engine.reconcile(["r6/config/runtime.txt"])
         self.assertEqual(result["removes"], 1)
-        self.assertFalse((self.f.game / "r6/logs/runtime.log").exists())
-        self.assertNotIn("r6/logs/runtime.log", engine.read_manifest()["entries"])
+        self.assertFalse((self.f.game / "r6/config/runtime.txt").exists())
+        self.assertNotIn("r6/config/runtime.txt", engine.read_manifest()["entries"])
 
     def test_restore_samefile_removes_redundant_game_link_and_keeps_overwrite(self):
         engine = self.f.engine()
@@ -239,8 +276,8 @@ class BaselineTests(unittest.TestCase):
     def test_exit_sweep_partial_failure_persists_successes_and_marks_dirty(self):
         engine = self.f.engine()
         engine.deploy()
-        self.f.write_game("r6/logs/a.log", "a")
-        self.f.write_game("r6/logs/b.log", "b")
+        self.f.write_game("r6/config/a.txt", "a")
+        self.f.write_game("r6/config/b.txt", "b")
         real_place = engine._place_entry
         calls = {"n": 0}
 
@@ -256,15 +293,15 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(len(result["failures"]), 1)
         self.assertEqual(result["state"], "Dirty")
         self.assertEqual(engine.status()["state"], "Dirty")
-        failed = self.f.game / "r6/logs/a.log"
+        failed = self.f.game / "r6/config/a.txt"
         self.assertTrue(failed.is_file())
-        self.assertFalse((self.f.overwrite / "r6/logs/a.log").exists())
-        captured = self.f.game / "r6/logs/b.log"
+        self.assertFalse((self.f.overwrite / "r6/config/a.txt").exists())
+        captured = self.f.game / "r6/config/b.txt"
         self.assertTrue(captured.is_file())
-        self.assertTrue((self.f.overwrite / "r6/logs/b.log").is_file())
+        self.assertTrue((self.f.overwrite / "r6/config/b.txt").is_file())
         manifest = engine.read_manifest()
-        self.assertIn("r6/logs/b.log", manifest["entries"])
-        self.assertNotIn("r6/logs/a.log", manifest["entries"])
+        self.assertIn("r6/config/b.txt", manifest["entries"])
+        self.assertNotIn("r6/config/a.txt", manifest["entries"])
 
 if __name__ == "__main__":
     unittest.main()

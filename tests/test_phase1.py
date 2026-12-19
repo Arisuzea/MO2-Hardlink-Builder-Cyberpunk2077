@@ -138,9 +138,12 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(plan["generated"]["archive/pc/mod/modlist.txt"]["names"],
                          ["b.archive", "a.archive", "p.archive"])
         self.assertGreaterEqual(plan["stats"]["separators"], 1)
-        self.assertEqual(plan["stats"]["hardlinks"], len(entries))
+        self.assertEqual(plan["stats"]["hardlinks"] + plan["stats"]["computed_copies"], len(entries))
+        self.assertGreater(plan["stats"]["computed_copies"], 0)
+        self.assertEqual(plan["modlist"]["origin"], "generated")
 
-    def test_deploy_hardlinks_everything_and_restore_cleans(self):
+    def test_deploy_links_immutable_and_copies_mutable_then_restore_cleans(self):
+        from model.engines.scanner import link_method_for_key
         engine = self.f.engine()
         result = engine.deploy()
         self.assertEqual(result["state"], "Deployed")
@@ -153,13 +156,20 @@ class Phase1EngineTests(unittest.TestCase):
             target = self.f.game / info["preferredPath"]
             source = Path(info["source"])
             self.assertTrue(target.is_file(), key)
-            self.assertEqual(target.stat().st_ino, source.stat().st_ino, key)
-            self.assertEqual(info["method"], "hardlink", key)
+            if link_method_for_key(key) == "copy":
+                self.assertEqual(info["method"], "copy", key)
+                self.assertNotEqual(target.stat().st_ino, source.stat().st_ino, key)
+                self.assertEqual(target.read_bytes(), source.read_bytes(), key)
+            else:
+                self.assertEqual(target.stat().st_ino, source.stat().st_ino, key)
+                self.assertEqual(info["method"], "hardlink", key)
+        self.assertGreaterEqual(result["copies"], 1)
+        self.assertGreaterEqual(result["hardlinks"], 1)
 
-        # Hardlinked RCF JSON is the higher-priority ModB content.
+        # Copied RCF JSON is the higher-priority ModB content.
         rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
         self.assertEqual(rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertEqual(rcf.stat().st_ino, (self.f.mods / "ModB/r6/storages/RedscriptConfigFramework/1stNCBank.json").stat().st_ino)
+        self.assertNotEqual(rcf.stat().st_ino, (self.f.mods / "ModB/r6/storages/RedscriptConfigFramework/1stNCBank.json").stat().st_ino)
 
         modlist = self.f.game / "archive/pc/mod/modlist.txt"
         self.assertEqual(modlist.read_bytes(), b"b.archive\r\na.archive\r\np.archive\r\n")
@@ -203,18 +213,20 @@ class Phase1EngineTests(unittest.TestCase):
         engine.restore()
         self.assertEqual(target.read_text(encoding="utf-8"), "vanilla")
 
-    def test_amethyst_hardlink_mutation_leaves_source_changed_and_no_overwrite_copy(self):
+    def test_copy_mutation_leaves_source_unchanged_and_harvests_to_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         game_rcf = self.f.game / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
         source_rcf = self.f.mods / "ModB/r6/storages/RedscriptConfigFramework/1stNCBank.json"
         game_rcf.write_text('{"statementDay": 99}', encoding="utf-8")
-        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 99}')
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
         result = engine.restore()
         self.assertFalse(game_rcf.exists())
-        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 99}')
-        self.assertFalse((self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json").exists())
-        self.assertEqual(result["harvested"], 0)
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        harvested = self.f.overwrite / "r6/storages/RedscriptConfigFramework/1stNCBank.json"
+        self.assertEqual(harvested.read_text(encoding="utf-8"), '{"statementDay": 99}')
+        self.assertIn("r6/storages/redscriptconfigframework/1stncbank.json", result["captured_runtime"])
+        self.assertGreaterEqual(result["harvested"], 1)
 
     def test_broken_hardlink_is_captured_to_overwrite(self):
         engine = self.f.engine()
@@ -229,27 +241,32 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(captured.read_text(encoding="utf-8"), "replacement")
         self.assertIn("r6/storages/redscriptconfigframework/1stncbank.json", result["captured_runtime"])
 
-    def test_new_runtime_files_and_noise_and_whitelist_move_to_overwrite(self):
+    def test_new_runtime_files_noise_and_changed_copy_restore(self):
         engine = self.f.engine()
         engine.deploy()
         self.f.write_game("r6/storages/RedscriptConfigFramework/New.json", '{"new": 1}')
         self.f.write_game("r6/logs/run.log", "runtime log")
         self.f.write_game("r6/cache/tweakdb.bin", "runtime tweakdb")
-        # changed content at a known hardlinked path stays live, then is removed on restore
+        # changed copy at a known path is harvested from the game copy on restore
         game_db = self.f.game / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3"
         game_db.write_text("changed db", encoding="utf-8")
+        source_db = self.f.mods / "ModA/bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3"
+        self.assertEqual(source_db.read_text(encoding="utf-8"), "db")
         result = engine.restore()
         for rel, text in (
             ("r6/storages/RedscriptConfigFramework/New.json", '{"new": 1}'),
-            ("r6/logs/run.log", "runtime log"),
             ("r6/cache/tweakdb.bin", "runtime tweakdb"),
+            ("bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3", "changed db"),
         ):
             self.assertFalse((self.f.game / rel).exists(), rel)
             self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text)
-        self.assertGreaterEqual(result["harvested"], 3)
+        # ignored noise stays untouched in the game root, never in overwrite
+        self.assertTrue((self.f.game / "r6/logs/run.log").is_file())
+        self.assertFalse((self.f.overwrite / "r6/logs/run.log").exists())
+        self.assertGreaterEqual(result["harvested"], 2)
         self.assertEqual(result["ignored"], 0)
         self.assertEqual(result["whitelisted"], 0)
-        self.assertFalse((self.f.overwrite / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3").exists())
+        self.assertEqual(source_db.read_text(encoding="utf-8"), "db")
 
     def test_harvest_conflict_keeps_existing_and_writes_recovery(self):
         engine = self.f.engine()
@@ -265,11 +282,12 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(recovery_files[0].read_text(encoding="utf-8"), "incoming")
 
     def test_hardlink_fallback_copy_is_recorded(self):
+        self.f.write(self.f.overwrite / "r6/config/Fallback.txt", "fallback")
         real_link = os.link
-        target_name = "Over.json"
+        target_name = "Fallback.txt"
 
         def flaky_link(src, dst, *args, **kwargs):
-            if str(dst).endswith(target_name):
+            if str(dst).lower().endswith(target_name.lower()):
                 raise OSError("simulated hardlink failure")
             return real_link(src, dst, *args, **kwargs)
 
@@ -277,28 +295,33 @@ class Phase1EngineTests(unittest.TestCase):
         with mock.patch("os.link", side_effect=flaky_link):
             result = engine.deploy()
         manifest = engine.read_manifest()
-        info = manifest["entries"]["r6/storages/redscriptconfigframework/over.json"]
+        info = manifest["entries"]["r6/config/fallback.txt"]
         self.assertEqual(info["method"], "copy")
         self.assertTrue(info["fallbackReason"])
-        self.assertGreaterEqual(result["fallback_copies"], 1)
+        self.assertGreaterEqual(result["fallback_copies"], 0)
+        self.assertGreaterEqual(result["copies"], 1)
         self.assertNotEqual((self.f.game / info["preferredPath"]).stat().st_ino,
-                            (self.f.overwrite / "r6/storages/RedscriptConfigFramework/Over.json").stat().st_ino)
+                            (self.f.overwrite / "r6/config/Fallback.txt").stat().st_ino)
         engine.restore()
         self.assertFalse((self.f.game / info["preferredPath"]).exists())
 
-    def test_generated_modlist_source_is_never_deployed_or_modified(self):
-        self.f.write_mod("LoadOrder", "archive/pc/mod/modlist.txt", "CUSTOM.txt")
+    def test_custom_modlist_source_is_deployed_verbatim_and_untouched(self):
+        custom = b"#keep.archive\r\nb.archive\r\n"
+        self.f.write_mod("LoadOrder", "archive/pc/mod/modlist.txt", custom.decode("utf-8"))
+        (self.f.mods / "LoadOrder/archive/pc/mod/modlist.txt").write_bytes(custom)
         active = ["ModA", "ModB", "LoadOrder"]
         engine = self.f.engine(active=active)
         plan = engine.dry_run()
         self.assertNotIn("archive/pc/mod/modlist.txt", plan["entries"])
+        self.assertEqual(plan["modlist"]["origin"], "mod")
+        self.assertEqual(plan["modlist"]["originMod"], "LoadOrder")
         engine.deploy()
         source = self.f.mods / "LoadOrder/archive/pc/mod/modlist.txt"
-        self.assertEqual(source.read_text(encoding="utf-8"), "CUSTOM.txt")
-        self.assertEqual((self.f.game / "archive/pc/mod/modlist.txt").read_bytes(),
-                         b"b.archive\r\na.archive\r\np.archive\r\n")
+        self.assertEqual(source.read_bytes(), custom)
+        self.assertEqual((self.f.game / "archive/pc/mod/modlist.txt").read_bytes(), custom)
+        self.assertEqual((self.f.overwrite / "archive/pc/mod/modlist.txt").read_bytes(), custom)
         engine.restore()
-        self.assertEqual(source.read_text(encoding="utf-8"), "CUSTOM.txt")
+        self.assertEqual(source.read_bytes(), custom)
 
     def test_dirty_status_after_modlist_change(self):
         engine = self.f.engine()

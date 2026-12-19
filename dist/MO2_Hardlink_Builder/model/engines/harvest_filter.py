@@ -16,12 +16,17 @@ DEFAULT_RULES = (
     "*.dmp",
     "crash_log_*",
     "*.tmp",
+    "*.sqlite3-journal",
+    "*.sqlite3-wal",
+    "*.sqlite3-shm",
     "desktop.ini",
     "thumbs.db",
     "r6/logs/",
     "red4ext/logs/",
     "engine/cache/",
     "bin/x64/plugins/cyber_engine_tweaks/logs/",
+    "bin/x64/plugins/advancedcrashreporter/reports/",
+    "red4ext/plugins/redscope/crashes/",
 )
 
 DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
@@ -29,9 +34,10 @@ DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
 # A pattern without / matches a file name at any depth.
 # A trailing / matches a directory and everything below it.
 # Built-in Cyberpunk noise rules are always applied:
-#   *.log, *.dmp, crash_log_*, *.tmp, desktop.ini, thumbs.db,
-#   r6/logs/, red4ext/logs/, engine/cache/,
-#   bin/x64/plugins/cyber_engine_tweaks/logs/
+#   *.log, *.dmp, crash_log_*, *.tmp, *.sqlite3-journal, *.sqlite3-wal, *.sqlite3-shm,
+#   desktop.ini, thumbs.db, r6/logs/, red4ext/logs/, engine/cache/,
+#   bin/x64/plugins/cyber_engine_tweaks/logs/,
+#   bin/x64/plugins/advancedcrashreporter/reports/, red4ext/plugins/redscope/crashes/
 """
 
 

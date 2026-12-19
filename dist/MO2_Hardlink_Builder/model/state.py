@@ -16,15 +16,19 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_bytes(path: Path, data: bytes) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
-    with open(ensure_long_path(tmp), "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    with open(ensure_long_path(tmp), "wb") as f:
+        f.write(data)
         f.flush()
         os.fsync(f.fileno())
     os.replace(ensure_long_path(tmp), ensure_long_path(path))
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def atomic_write_json(path: Path, data) -> None:

@@ -112,7 +112,7 @@ def is_link_or_junction(path) -> bool:
     return False
 
 
-def capture_baseline(game_root, game_executable):
+def capture_baseline(game_root, game_executable, harvest_filter=None):
     game_root = Path(game_root)
     files = {}
     dirs = set()
@@ -130,14 +130,17 @@ def capture_baseline(game_root, game_executable):
             full = Path(root) / file_name
             if is_link_or_junction(full):
                 continue
+            rel = full.relative_to(game_root).as_posix()
+            key = normalize_key(rel)
+            if harvest_filter is not None and harvest_filter.is_path_excluded(key):
+                continue
             try:
                 st = os.stat(ensure_long_path(full))
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
-            rel = full.relative_to(game_root).as_posix()
-            files[normalize_key(rel)] = {
+            files[key] = {
                 "size": int(st.st_size),
                 "mtimeNs": int(st.st_mtime_ns),
             }
@@ -201,8 +204,8 @@ def manifest_tracked_keys(manifest) -> set:
     return tracked
 
 
-def scan_game_tree(game_root, baseline, manifest):
-    """Return (untracked [(rel, key)], all_dirs) skipping links/junctions."""
+def scan_game_tree(game_root, baseline, manifest, harvest_filter=None):
+    """Return (untracked [(rel, key)], all_dirs) skipping links/junctions and noise."""
     game_root = Path(game_root)
     known = set((baseline or {}).get("files") or {}) | manifest_tracked_keys(manifest)
     untracked = []
@@ -222,6 +225,8 @@ def scan_game_tree(game_root, baseline, manifest):
                 continue
             rel = full.relative_to(game_root).as_posix()
             key = normalize_key(rel)
+            if harvest_filter is not None and harvest_filter.is_path_excluded(key):
+                continue
             if key not in known:
                 untracked.append((rel, key))
     untracked.sort(key=lambda item: item[1])

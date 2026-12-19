@@ -39,32 +39,38 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(result["conflicts"], [])
         self.assertEqual(result["adds"] + result["replaces"] + result["repairs"] + result["removes"], 0)
 
-    def test_in_place_edit_is_noop_and_atomic_game_save_is_repaired(self):
+    def test_in_place_edit_is_runtime_modified_external_change(self):
         engine = self.f.engine()
         engine.deploy()
         target = self.f.game / RCF_REL
         source = self.f.mods / "ModB" / RCF_REL
+        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
         target.write_text('{"statementDay": 7}', encoding="utf-8")
-        result = engine.reconcile([RCF_KEY])
+        preview = engine.reconcile_preview([RCF_KEY])
+        self.assertEqual(len(preview["external"]), 1)
+        row = preview["external"][0]
+        self.assertEqual(row["status"], "runtime_modified")
+        self.assertEqual(row["stagingInModFolder"], True)
+        with self.assertRaises(RuntimeError):
+            engine.reconcile([RCF_KEY])
+        result = engine.reconcile([RCF_KEY], resolutions={RCF_KEY: "reuse"})
         self.assertEqual(result["conflicts"], [])
-        self.assertEqual(result["repairs"], 0)
-        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertEqual(result["runtimeReused"], 1)
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertFalse(list((self.f.state / "reports").glob("reconcile-recovery-*")))
         self.assertEqual(engine.status()["state"], "Deployed")
 
         tmp = target.with_name("atomic.tmp")
         tmp.write_text("atomic-game-edit", encoding="utf-8")
         os.replace(tmp, target)
-        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
-        result = engine.reconcile([RCF_KEY])
-        self.assertEqual(result["repairs"], 1)
-        self.assertIn(RCF_KEY, result["recovered"])
-        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
-        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 7}')
-        recovery = list((self.f.state / "reports").glob("reconcile-recovery-*/" + RCF_KEY))
-        self.assertTrue(recovery)
-        self.assertEqual(recovery[0].read_text(encoding="utf-8"), "atomic-game-edit")
+        result = engine.reconcile([RCF_KEY], resolutions={RCF_KEY: "reuse"})
+        self.assertEqual(result["runtimeReused"], 1)
+        self.assertEqual(result["recovered"], [])
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertFalse(list((self.f.state / "reports").glob("reconcile-recovery-*")))
 
-    def test_atomic_source_replace_relinks_target_without_recovery(self):
+    def test_atomic_source_replace_replaces_target_copy_without_recovery(self):
         engine = self.f.engine()
         engine.deploy()
         target = self.f.game / RCF_REL
@@ -74,9 +80,9 @@ class ReconcileTests(unittest.TestCase):
         os.replace(tmp, source)
         self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
         result = engine.reconcile([RCF_KEY])
-        self.assertEqual(result["repairs"], 1)
+        self.assertEqual(result["replaces"], 1)
         self.assertEqual(result["recovered"], [])
-        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
         self.assertEqual(target.read_text(encoding="utf-8"), "new source")
 
     def test_losing_and_disabled_mod_edits_are_noop(self):
@@ -152,10 +158,8 @@ class ReconcileTests(unittest.TestCase):
     def test_mid_batch_failure_marks_dirty_and_retry_repairs(self):
         engine = self.f.engine()
         engine.deploy()
-        tmp = self.f.game / "r6/storages/RedscriptConfigFramework/atomic.tmp"
-        tmp.write_text("atomic", encoding="utf-8")
-        os.replace(tmp, self.f.game / RCF_REL)
-        (self.f.mods / "ModA" / "red4ext/plugins/Test/config.ini").unlink()
+        self.f.write_mod("ModA", "r6/new1.txt", "n1")
+        self.f.write_mod("ModA", "r6/new2.txt", "n2")
         real_place = engine._place_entry
         calls = {"n": 0}
 
@@ -217,12 +221,8 @@ class ReconcileTests(unittest.TestCase):
         engine = self.f.engine()
         engine.deploy()
         self.f.write(self.f.profile / "modlist.txt", "+ModB\n+ModA\n+OffMod\n")
-        target = self.f.game / RCF_REL
-        tmp = target.with_name("atomic.tmp")
-        tmp.write_text("atomic", encoding="utf-8")
-        os.replace(tmp, target)
         result = engine.reconcile([RCF_KEY])
-        self.assertEqual(result["repairs"], 1)
+        self.assertEqual(result["conflicts"], [])
         self.assertEqual(engine.status()["state"], "Dirty")
         result = engine.reconcile()
         self.assertEqual(engine.status()["state"], "Deployed")

@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import stat as stat_module
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .baseline import (
     scan_game_tree,
 )
 from .path_utils import ensure_long_path, is_same_file
+from .scanner import link_method_for_key
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
 
@@ -24,6 +26,14 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def make_writable(path: Path) -> None:
+    try:
+        st = os.stat(ensure_long_path(path))
+        os.chmod(ensure_long_path(path), st.st_mode | stat_module.S_IWRITE)
+    except OSError:
+        pass
 
 
 def move_path(src: Path, dst: Path) -> None:
@@ -83,6 +93,39 @@ def remove_redundant_game_link(game_link: Path, overwrite_file: Path) -> bool:
     return True
 
 
+def copy_target_modified(target: Path, info: dict) -> bool:
+    """True when a deployed copy's target bytes differ from its manifest record."""
+    try:
+        st = os.stat(ensure_long_path(target))
+    except OSError:
+        return False
+    stored_sha = info.get("targetSha256")
+    if stored_sha:
+        stored_size = info.get("targetSize", info.get("size"))
+        stored_mtime = info.get("targetMtimeNs", info.get("mtime_ns"))
+        if st.st_size == stored_size and st.st_mtime_ns == stored_mtime:
+            return False
+        try:
+            return sha256_file(target) != stored_sha
+        except OSError:
+            return True
+    source = Path(info.get("source", ""))
+    try:
+        if is_same_file(target, source):
+            return False
+        return sha256_file(target) != sha256_file(source)
+    except OSError:
+        return True
+
+
+def _within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 class RestoreEngine:
     def __init__(self, game_root, overwrite_dir, state_dir, harvest_filter, log_fn=None):
         self.game_root = Path(game_root)
@@ -93,6 +136,45 @@ class RestoreEngine:
 
     def _identity_matches(self, target: Path, info: dict) -> bool:
         return identity_matches(target, info)
+
+    def _restore_copy_target(self, key, info, target, result, recovery_root, reports_dir, stamp, remember_parents):
+        rel_target = info.get("preferredPath", key)
+        ow_dest = self.overwrite_dir / rel_target
+        source = Path(info.get("source", ""))
+        overwrite_owned = info.get("mod") == "Overwrite" or _within(source, self.overwrite_dir)
+        if copy_target_modified(target, info):
+            if overwrite_owned:
+                backup = reports_dir / f"runtime-replaced-{stamp}" / rel_target
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                if ow_dest.exists() and not is_same_file(target, ow_dest):
+                    make_writable(ow_dest)
+                    shutil.copy2(ensure_long_path(ow_dest), ensure_long_path(backup))
+                if ow_dest.exists() and is_same_file(target, ow_dest):
+                    remove_file(target)
+                else:
+                    make_writable(target)
+                    make_writable(ow_dest)
+                    move_path(target, ow_dest)
+                result["runtime_replaced"].append(key)
+                result["captured_runtime"].append(key)
+            else:
+                action = move_collision_safe(target, ow_dest, recovery_root, rel_target)
+                if action == "samefile":
+                    if remove_redundant_game_link(target, ow_dest):
+                        result["samefile_removed"].append(key)
+                    else:
+                        result["samefile_skipped"].append(key)
+                else:
+                    result["captured_runtime"].append(key)
+                    result["harvested"] += 1
+                    if action == "conflict":
+                        result["overwrite_conflicts"].append(rel_target)
+            remember_parents(target)
+            result["removed"] += 1
+            return
+        remove_file(target)
+        remember_parents(target)
+        result["removed"] += 1
 
     def execute(self, data: dict) -> dict:
         entries = data.get("entries", {})
@@ -112,6 +194,7 @@ class RestoreEngine:
             "generated_saved": 0,
             "harvest_skipped": False,
             "captured_runtime": [],
+            "runtime_replaced": [],
             "samefile_skipped": [],
             "samefile_removed": [],
             "sweep_skipped": None,
@@ -140,6 +223,16 @@ class RestoreEngine:
                 continue
             if not target.is_file():
                 result["identity_conflicts"].append(key)
+                continue
+            if link_method_for_key(key) == "copy":
+                try:
+                    self._restore_copy_target(
+                        key, info, target, result, recovery_root,
+                        reports_dir, stamp, remember_parents,
+                    )
+                except OSError as exc:
+                    result["identity_conflicts"].append(key)
+                    result["sweep_failures"].append({"key": key, "error": str(exc)})
                 continue
             if self._identity_matches(target, info):
                 remember_parents(target)
@@ -224,7 +317,9 @@ class RestoreEngine:
             result["baselineStale"] = stale
             result["harvest_skipped"] = True
             return result
-        untracked, all_dirs = scan_game_tree(self.game_root, baseline, data)
+        untracked, all_dirs = scan_game_tree(
+            self.game_root, baseline, data, self.harvest_filter
+        )
         for rel, key in untracked:
             src = self.game_root / rel
             dst = self.overwrite_dir / rel

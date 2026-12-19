@@ -57,6 +57,11 @@ def classify_mutable(rel_lower: str):
     return None
 
 
+def link_method_for_key(key: str) -> str:
+    """Copy mutable runtime state; hardlink immutable payload."""
+    return "copy" if classify_mutable(key) else "hardlink"
+
+
 def map_relative(parts, file_name, harvest_filter):
     """Map one mod-relative file to (preferredPath, key, skip_reason)."""
     parts = list(parts)
