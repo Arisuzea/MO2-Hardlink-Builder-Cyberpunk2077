@@ -13,6 +13,11 @@ under GPL-3.0. See `LICENSE`.
 Amethyst Mod Manager (v2.6.5, commit 51b876a) was used as a design reference
 only. No code was copied from it.
 
+Active plugin author / maintainer: ReiiXz / Arisuzea.
+
+Original Skyrim SE attribution to Vladmir74 (version 5.0.0) is preserved
+above and in `LICENSE`.
+
 ## Install
 
 Extract the `MO2_Hardlink_Builder` folder into:

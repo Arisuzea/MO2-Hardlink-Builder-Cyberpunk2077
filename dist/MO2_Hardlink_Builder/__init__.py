@@ -48,7 +48,7 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
         return ""
 
     def author(self):
-        return "Vladmir74; Cyberpunk adaptation"
+        return "ReiiXz / Arisuzea"
 
     def description(self):
         return "Deploys the active MO2 profile into the Cyberpunk 2077 game folder with NTFS hardlinks."

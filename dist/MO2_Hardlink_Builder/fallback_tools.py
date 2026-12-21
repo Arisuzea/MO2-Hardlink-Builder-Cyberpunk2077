@@ -31,7 +31,7 @@ class _FallbackTool(mobase.IPluginTool):
         return ""
 
     def author(self) -> str:
-        return "Vladmir74; Cyberpunk adaptation"
+        return "ReiiXz / Arisuzea"
 
     def description(self) -> str:
         return f"Fallback Tools menu entry for Cyberpunk Hardlink Deploy: {self._label}."
