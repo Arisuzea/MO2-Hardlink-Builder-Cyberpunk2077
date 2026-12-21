@@ -238,9 +238,15 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(result["captured"], 1)
         (self.f.overwrite / "r6/config/runtime.txt").unlink()
         self.assertTrue((self.f.game / "r6/config/runtime.txt").is_file())
-        result = engine.reconcile(["r6/config/runtime.txt"])
+        self.assertFalse((self.f.overwrite / "r6/config/runtime.txt").exists())
+        rows = engine.reconcile_preview(["r6/config/runtime.txt"])["external"]
+        self.assertEqual(rows[0]["status"], "srcdeleted")
+        result = engine.reconcile(
+            ["r6/config/runtime.txt"], resolutions={"r6/config/runtime.txt": "move_overwrite"}
+        )
         self.assertEqual(result["removes"], 1)
         self.assertFalse((self.f.game / "r6/config/runtime.txt").exists())
+        self.assertEqual((self.f.overwrite / "r6/config/runtime.txt").read_text(encoding="utf-8"), "runtime")
         self.assertNotIn("r6/config/runtime.txt", engine.read_manifest()["entries"])
 
     def test_restore_samefile_removes_redundant_game_link_and_keeps_overwrite(self):
@@ -302,6 +308,82 @@ class BaselineTests(unittest.TestCase):
         manifest = engine.read_manifest()
         self.assertIn("r6/config/b.txt", manifest["entries"])
         self.assertNotIn("r6/config/a.txt", manifest["entries"])
+
+    def test_baseline_capture_excludes_ephemeral_and_rotated_logs(self):
+        ephemeral = {
+            "red4ext/plugins/redscope/redscope-internal.log.1": "rotated",
+            "r6/logs/run.log.2": "rotated log",
+            "bin/x64/plugins/AdvancedCrashReporter/reports/report.txt": "report",
+            "red4ext/plugins/redscope/crashes/crash.dmp": "dump",
+            "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3-wal": "wal",
+            "r6/config/scratch.tmp": "tmp",
+        }
+        for rel, text in ephemeral.items():
+            self.f.write_game(rel, text)
+        self.f.write_game("r6/config/vanilla.json", "{}")
+        engine = self.f.engine()
+        engine.deploy()
+        baseline = self.read_baseline()
+        self.assertEqual(baseline["schemaVersion"], 2)
+        self.assertTrue(baseline["filterHash"])
+        self.assertEqual(baseline["filterVersion"], "2")
+        self.assertTrue(baseline["ephemeralRules"])
+        self.assertIn("bin/x64/cyberpunk2077.exe", baseline["protectedRules"])
+        self.assertIn("r6/config/vanilla.json", baseline["files"])
+        for rel in ephemeral:
+            self.assertNotIn(rel, baseline["files"])
+
+    def test_refresh_baseline_refuses_when_dirty_or_linked(self):
+        engine = self.f.engine()
+        engine.deploy()
+        with self.assertRaises(RuntimeError):
+            engine.refresh_baseline()
+        engine.restore()
+        game_file = self.f.game / "bin/x64/linked.dll"
+        mod_file = self.f.mods / "ModA/bin/x64/linked.dll"
+        self.f.write_game("bin/x64/linked.dll", "linked")
+        mod_file.parent.mkdir(parents=True, exist_ok=True)
+        os.link(game_file, mod_file)
+        before = self.baseline_path().read_bytes()
+        with self.assertRaises(RuntimeError):
+            engine.refresh_baseline()
+        self.assertEqual(self.baseline_path().read_bytes(), before)
+        os.unlink(game_file)
+        os.unlink(mod_file)
+        result = engine.refresh_baseline()
+        self.assertEqual(result["skippedLinked"], [])
+
+    def test_refresh_baseline_refuses_known_runtime_artifacts(self):
+        engine = self.f.engine()
+        engine.deploy()
+        engine.restore()
+        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "{}")
+        self.f.write_game("red4ext/plugins/redscope/redscope-internal.log.1", "log")
+        with self.assertRaises(RuntimeError) as ctx:
+            engine.refresh_baseline()
+        self.assertIn("combatevolved.cached.json", str(ctx.exception))
+        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "")
+        (self.f.game / "r6/storages/RedscriptConfigFramework/combatevolved.cached.json").unlink()
+        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "{}")
+        # The rotated redscope log is excluded by the filter, but the cached JSON must be removed.
+        with self.assertRaises(RuntimeError):
+            engine.refresh_baseline()
+        (self.f.game / "r6/storages/RedscriptConfigFramework/combatevolved.cached.json").unlink()
+        result = engine.refresh_baseline()
+        self.assertGreater(result["files"], 0)
+
+    def test_stale_baseline_blocks_protected_unlink(self):
+        engine = self.f.engine()
+        engine.deploy()
+        exe = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        original = exe.read_bytes()
+        exe.write_bytes(original + b"-patched")
+        self.f.write_game("r6/config/after-patch.json", "{}")
+        result = engine.restore()
+        self.assertEqual(result.get("sweep_skipped"), "baseline-stale")
+        self.assertEqual(exe.read_bytes(), original + b"-patched")
+        self.assertTrue((self.f.game / "r6/config/after-patch.json").is_file())
+        self.assertFalse((self.f.overwrite / "r6/config/after-patch.json").exists())
 
 if __name__ == "__main__":
     unittest.main()

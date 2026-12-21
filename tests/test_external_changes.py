@@ -19,12 +19,18 @@ from controller import ui_format  # noqa: E402
 from controller.external_rules import (  # noqa: E402
     apply_rules, format_rule_lines, load_rules, parse_rule_lines, save_rules,
 )
-from controller.review_state import MAPPED_LABEL, ReviewState  # noqa: E402
+from controller.review_state import MAPPED_LABEL, ReviewState, choices_for  # noqa: E402
 
 RCF_KEY = "r6/storages/redscriptconfigframework/1stncbank.json"
 RCF_REL = "r6/storages/RedscriptConfigFramework/1stNCBank.json"
 DB_KEY = "bin/x64/plugins/cyber_engine_tweaks/mods/testmod/db.sqlite3"
 DB_REL = "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3"
+
+
+def atomic_text(path: Path, text: str):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 class ExternalChangeEngineTests(unittest.TestCase):
@@ -41,13 +47,13 @@ class ExternalChangeEngineTests(unittest.TestCase):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
         game_db = self.f.game / DB_REL
-        game_rcf.write_text('{"statementDay": 7}', encoding="utf-8")
-        game_db.write_text("changed db", encoding="utf-8")
+        atomic_text(game_rcf, '{"statementDay": 7}')
+        atomic_text(game_db, "changed db")
         preview = engine.reconcile_preview()
         by_key = {row["key"]: row for row in preview["external"]}
-        self.assertEqual(by_key[RCF_KEY]["status"], "runtime_modified")
-        self.assertEqual(by_key[DB_KEY]["status"], "runtime_modified")
-        self.assertEqual(preview["externalCounts"]["runtime_modified"], 2)
+        self.assertEqual(by_key[RCF_KEY]["status"], "refchange")
+        self.assertEqual(by_key[DB_KEY]["status"], "refchange")
+        self.assertEqual(preview["externalCounts"]["refchange"], 2)
         self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 7}')
         self.assertFalse((self.f.state / "reports").exists())
         with self.assertRaises(RuntimeError):
@@ -57,6 +63,10 @@ class ExternalChangeEngineTests(unittest.TestCase):
         result = engine.reconcile(resolutions={RCF_KEY: "reuse", DB_KEY: "reuse"})
         self.assertEqual(result["runtimeReused"], 2)
         self.assertEqual(result["conflicts"], [])
+        self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(game_db.read_text(encoding="utf-8"), "db")
+        self.assertEqual(game_rcf.stat().st_ino,
+                         (self.f.mods / "ModB" / RCF_REL).stat().st_ino)
 
     def test_overwrite_updates_staging_backups_and_keeps_runtime_state(self):
         engine = self._deployed()
@@ -64,8 +74,8 @@ class ExternalChangeEngineTests(unittest.TestCase):
         game_db = self.f.game / DB_REL
         source_rcf = self.f.mods / "ModB" / RCF_REL
         source_db = self.f.mods / "ModA" / DB_REL
-        game_rcf.write_text('{"statementDay": 7}', encoding="utf-8")
-        game_db.write_text("changed db", encoding="utf-8")
+        atomic_text(game_rcf, '{"statementDay": 7}')
+        atomic_text(game_db, "changed db")
         result = engine.reconcile(resolutions={RCF_KEY: "overwrite", DB_KEY: "overwrite"})
         self.assertEqual(result["runtimeOverwrites"], 2)
         self.assertEqual(result["runtimeReplaced"], 2)
@@ -74,12 +84,14 @@ class ExternalChangeEngineTests(unittest.TestCase):
         self.assertEqual(source_db.read_text(encoding="utf-8"), "changed db")
         self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 7}')
         self.assertEqual(game_db.read_text(encoding="utf-8"), "changed db")
+        self.assertEqual(game_rcf.stat().st_ino, source_rcf.stat().st_ino)
+        self.assertEqual(game_db.stat().st_ino, source_db.stat().st_ino)
         self.assertFalse(list((self.f.state / "reports").glob("reconcile-recovery-*")))
         backups = list((self.f.state / "reports").glob("runtime-replaced-*/" + RCF_REL))
         self.assertTrue(backups)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), '{"statementDay": 5}')
         manifest = engine.read_manifest()
-        self.assertEqual(manifest["entries"][RCF_KEY]["method"], "copy")
+        self.assertEqual(manifest["entries"][RCF_KEY]["method"], "hardlink")
         self.assertEqual(manifest["entries"][RCF_KEY]["size"], len('{"statementDay": 7}'))
         self.assertEqual(engine.reconcile_preview()["external"], [])
         self.assertEqual(engine.status()["state"], "Deployed")
@@ -88,13 +100,14 @@ class ExternalChangeEngineTests(unittest.TestCase):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
         source_rcf = self.f.mods / "ModB" / RCF_REL
-        game_rcf.write_text('{"statementDay": 7}', encoding="utf-8")
+        atomic_text(game_rcf, '{"statementDay": 7}')
         result = engine.reconcile(resolutions={RCF_KEY: "reuse"})
         self.assertEqual(result["runtimeReused"], 1)
         self.assertEqual(result["runtimeBackups"], 1)
         self.assertEqual(result["conflicts"], [])
         self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
         self.assertEqual(source_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(game_rcf.stat().st_ino, source_rcf.stat().st_ino)
         backups = list((self.f.state / "reports").glob("runtime-backup-*/" + RCF_REL))
         self.assertTrue(backups)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), '{"statementDay": 7}')
@@ -105,47 +118,30 @@ class ExternalChangeEngineTests(unittest.TestCase):
         engine = self._deployed()
         target = self.f.game / RCF_REL
         source = self.f.mods / "ModB" / RCF_REL
-        manifest = engine.read_manifest()
-        info = manifest["entries"][RCF_KEY]
-        info["method"] = "hardlink"
-        for field in ("targetSha256", "targetSize", "targetMtimeNs", "sourceSha256"):
-            info.pop(field, None)
-        manifest_path = self.f.state / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        target.unlink()
-        os.link(source, target)
         self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         preview = engine.reconcile_preview()
         self.assertEqual(preview["external"], [])
         result = engine.reconcile()
         self.assertEqual(result["conflicts"], [])
         self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertEqual(engine.read_manifest()["entries"][RCF_KEY]["method"], "copy")
+        entry = engine.read_manifest()["entries"][RCF_KEY]
+        self.assertEqual(entry["method"], "hardlink")
+        self.assertNotIn("targetSha256", entry)
 
     def test_legacy_hardlink_replaced_atomically_reuses_without_samefile_error(self):
         engine = self._deployed()
         target = self.f.game / RCF_REL
         source = self.f.mods / "ModB" / RCF_REL
-        manifest = engine.read_manifest()
-        info = manifest["entries"][RCF_KEY]
-        info["method"] = "hardlink"
-        for field in ("targetSha256", "targetSize", "targetMtimeNs", "sourceSha256"):
-            info.pop(field, None)
-        (self.f.state / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-        target.unlink()
-        os.link(source, target)
-        tmp = target.with_name("replacement.tmp")
-        tmp.write_text("replacement", encoding="utf-8")
-        os.replace(tmp, target)
+        atomic_text(target, "replacement")
         preview = engine.reconcile_preview()
-        self.assertEqual(preview["external"][0]["status"], "runtime_modified")
+        self.assertEqual(preview["external"][0]["status"], "refchange")
         result = engine.reconcile(resolutions={RCF_KEY: "reuse"})
         self.assertEqual(result["runtimeReused"], 1)
         self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 5}')
         self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         backups = list((self.f.state / "reports").glob("runtime-backup-*/" + RCF_REL))
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "replacement")
 
@@ -153,10 +149,8 @@ class ExternalChangeEngineTests(unittest.TestCase):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
         source_rcf = self.f.mods / "ModB" / RCF_REL
-        game_rcf.write_text("runtime wins", encoding="utf-8")
-        tmp = source_rcf.with_name("source.tmp")
-        tmp.write_text("mod updated", encoding="utf-8")
-        os.replace(tmp, source_rcf)
+        atomic_text(game_rcf, "runtime wins")
+        atomic_text(source_rcf, "mod updated")
         preview = engine.reconcile_preview()
         row = [r for r in preview["external"] if r["key"] == RCF_KEY][0]
         self.assertEqual(row["status"], "both_changed")
@@ -166,6 +160,7 @@ class ExternalChangeEngineTests(unittest.TestCase):
         self.assertIn(RCF_KEY, result["mappedKeys"])
         self.assertEqual(source_rcf.read_text(encoding="utf-8"), "runtime wins")
         self.assertEqual(game_rcf.read_text(encoding="utf-8"), "runtime wins")
+        self.assertEqual(game_rcf.stat().st_ino, source_rcf.stat().st_ino)
         backups = list((self.f.state / "reports").glob("runtime-replaced-*/" + RCF_REL))
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "mod updated")
         self.assertEqual(engine.status()["state"], "Deployed")
@@ -197,11 +192,16 @@ class ExternalChangeEngineTests(unittest.TestCase):
         self.assertFalse((self.f.game / RCF_REL).exists())
         game_rcf.write_text("recreated", encoding="utf-8")
         swept = engine.sweep_runtime_files()
-        self.assertGreaterEqual(swept["captured"], 1)
+        self.assertEqual(swept["captured"], 0)
+        self.assertIn(RCF_KEY, swept["blocked"])
+        self.assertTrue(any(
+            item["key"] == RCF_KEY and item["mod"] in ("ModA", "ModB")
+            for item in swept["pendingModCollisions"]
+        ))
         manifest = engine.read_manifest()
-        self.assertIn(RCF_KEY, manifest["entries"])
-        self.assertEqual(manifest["entries"][RCF_KEY]["mod"], "Overwrite")
-        self.assertEqual((self.f.overwrite / RCF_REL).read_text(encoding="utf-8"), "recreated")
+        self.assertNotIn(RCF_KEY, manifest["entries"])
+        self.assertTrue(game_rcf.is_file())
+        self.assertFalse((self.f.overwrite / RCF_REL).exists())
 
     def test_deleted_at_runtime_reuse_restores_staged_file(self):
         engine = self._deployed()
@@ -221,21 +221,21 @@ class ExternalChangeEngineTests(unittest.TestCase):
         self.assertEqual(swept["captured"], 1)
         game_copy = self.f.game / rel
         over_copy = self.f.overwrite / rel
-        self.assertNotEqual(game_copy.stat().st_ino, over_copy.stat().st_ino)
+        self.assertEqual(game_copy.stat().st_ino, over_copy.stat().st_ino)
+        self.assertEqual(engine.read_manifest()["entries"][key]["method"], "hardlink")
         self.assertEqual(over_copy.read_text(encoding="utf-8"), '{"v": 1}')
         game_copy.write_text('{"v": 2}', encoding="utf-8")
+        self.assertEqual(over_copy.read_text(encoding="utf-8"), '{"v": 2}')
         result = engine.restore()
-        self.assertIn(key, result["runtime_replaced"])
+        self.assertNotIn(key, result["runtime_replaced"])
         self.assertFalse(game_copy.exists())
         self.assertEqual(over_copy.read_text(encoding="utf-8"), '{"v": 2}')
-        backups = list((self.f.state / "reports").glob("runtime-replaced-*/" + rel))
-        self.assertTrue(backups)
-        self.assertEqual(backups[0].read_text(encoding="utf-8"), '{"v": 1}')
+        self.assertFalse(list((self.f.state / "reports").glob("runtime-replaced-*/" + rel)))
 
     def test_restore_mod_sourced_copy_collision_keeps_existing_overwrite(self):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
-        game_rcf.write_text("runtime", encoding="utf-8")
+        atomic_text(game_rcf, "runtime")
         existing = self.f.overwrite / RCF_REL
         existing.parent.mkdir(parents=True, exist_ok=True)
         existing.write_text("existing", encoding="utf-8")
@@ -249,12 +249,12 @@ class ExternalChangeEngineTests(unittest.TestCase):
     def test_toctou_mismatch_reflags_row_without_overwriting_newer_data(self):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
-        game_rcf.write_text("runtime-v1", encoding="utf-8")
+        atomic_text(game_rcf, "runtime-v1")
         real_plan = engine._plan_reconcile
 
         def racing_plan(manifest, desired, target_paths):
             plan = real_plan(manifest, desired, target_paths)
-            game_rcf.write_text("runtime-v2", encoding="utf-8")
+            atomic_text(game_rcf, "runtime-v2")
             return plan
 
         with mock.patch.object(engine, "_plan_reconcile", side_effect=racing_plan):
@@ -268,7 +268,7 @@ class ExternalChangeEngineTests(unittest.TestCase):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
         source_rcf = self.f.mods / "ModB" / RCF_REL
-        game_rcf.write_text("runtime", encoding="utf-8")
+        atomic_text(game_rcf, "runtime")
         with mock.patch.object(engine, "_atomic_copy_file", side_effect=PermissionError("locked")):
             result = engine.reconcile(resolutions={RCF_KEY: "overwrite"})
         self.assertIn(RCF_KEY, result["conflicts"])
@@ -292,15 +292,22 @@ class ExternalChangeEngineTests(unittest.TestCase):
         zero_rel = "r6/storages/RedscriptConfigFramework/Zero.json"
         zero_key = zero_rel.lower()
         game_zero = self.f.game / zero_rel
+        source_zero = self.f.mods / "ModA" / zero_rel
         self.assertEqual(game_zero.stat().st_size, 0)
+        self.assertEqual(game_zero.stat().st_ino, source_zero.stat().st_ino)
         game_zero.write_text("changed", encoding="utf-8")
+        self.assertEqual(source_zero.read_text(encoding="utf-8"), "changed")
         game_rcf = self.f.game / RCF_REL
+        source_rcf = self.f.mods / "ModB" / RCF_REL
         game_rcf.write_text("runtime", encoding="utf-8")
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), "runtime")
         os.chmod(game_rcf, stat.S_IREAD)
         result = engine.reconcile(resolutions={zero_key: "reuse", RCF_KEY: "reuse"})
         self.assertEqual(result["conflicts"], [])
-        self.assertEqual(game_zero.stat().st_size, 0)
-        self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(result["runtimeReused"], 0)
+        self.assertEqual(source_zero.read_text(encoding="utf-8"), "changed")
+        self.assertEqual(source_rcf.read_text(encoding="utf-8"), "runtime")
+        os.chmod(game_rcf, stat.S_IREAD | stat.S_IWRITE)
 
         large = self.f.root / "large.txt"
         large.write_bytes(b"a" * (1024 * 1024 + 1))
@@ -320,10 +327,13 @@ class ExternalChangeEngineTests(unittest.TestCase):
     def test_case_insensitive_scope_matches_lowercase_key(self):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
-        game_rcf.write_text("runtime", encoding="utf-8")
+        source_rcf = self.f.mods / "ModB" / RCF_REL
+        atomic_text(game_rcf, "runtime")
         result = engine.reconcile([RCF_KEY.upper()], resolutions={RCF_KEY: "reuse"})
         self.assertEqual(result["runtimeReused"], 1)
         self.assertEqual(result["conflicts"], [])
+        self.assertEqual(game_rcf.read_text(encoding="utf-8"), '{"statementDay": 5}')
+        self.assertEqual(game_rcf.stat().st_ino, source_rcf.stat().st_ino)
 
 
 class ExternalReviewModelTests(unittest.TestCase):
@@ -346,25 +356,19 @@ class ExternalReviewModelTests(unittest.TestCase):
             self._row("d.json", "both_changed", "d.json"),
         ]
         state = ReviewState(rows)
-        self.assertFalse(state.can_apply)
-        self.assertEqual(len(state.unresolved_keys()), 4)
-        state.click_batch("overwrite")
-        self.assertFalse(state.is_resolved("c.json"))
-        self.assertTrue(state.is_resolved("a.sqlite3"))
-        self.assertTrue(state.is_resolved("d.json"))
-        self.assertFalse(state.can_apply)
-        state.click_batch("overwrite")
-        self.assertFalse(state.is_resolved("c.json"))
-        state.click_group(["c.json"], "keep")
         self.assertTrue(state.can_apply)
-        self.assertEqual(state.effective("c.json"), "keep")
-        state.click("d.json", "keep")
+        self.assertEqual(state.unresolved_keys(), [])
+        self.assertEqual(state.effective("a.sqlite3"), "overwrite")
         self.assertEqual(state.effective("d.json"), "overwrite")
-        self.assertEqual(state.mapped_count(), 1)
-        self.assertIn(MAPPED_LABEL, state.summary_text())
-        self.assertIn("Resolved: 4 / 4", state.summary_text())
+        self.assertEqual(state.effective("c.json"), "reuse")
+        self.assertNotIn("keep", choices_for(rows[0]))
+        self.assertFalse(state.click("d.json", "keep"))
+        self.assertEqual(state.effective("d.json"), "overwrite")
         state.click("a.sqlite3", "reuse")
         self.assertEqual(state.effective("a.sqlite3"), "reuse")
+        state.click("c.json", "keep")
+        self.assertEqual(state.effective("c.json"), "keep")
+        self.assertIn("Resolved: 4 / 4", state.summary_text())
 
     def test_sticky_rules_empty_by_default_status_scoped_and_removable(self):
         import tempfile
@@ -395,9 +399,10 @@ class ExternalReviewModelTests(unittest.TestCase):
             state = ReviewState(rows, loaded)
             self.assertTrue(state.is_resolved("mod.sqlite3"))
             self.assertTrue(state.is_resolved("mod2.sqlite3"))
-            self.assertFalse(state.is_resolved("cfg.json"))
-            self.assertFalse(state.is_resolved("gone.sqlite3"))
+            self.assertTrue(state.is_resolved("cfg.json"))
+            self.assertTrue(state.is_resolved("gone.sqlite3"))
             self.assertEqual(state.effective("mod.sqlite3"), "reuse")
+            self.assertEqual(state.effective("cfg.json"), "overwrite")
             state.click("mod.sqlite3", "overwrite")
             self.assertEqual(state.effective("mod.sqlite3"), "overwrite")
             save_rules(path, [])
@@ -428,12 +433,13 @@ class ExternalReviewModelTests(unittest.TestCase):
         self.assertTrue(model.review.rows[0].in_mod_folder)
         labels = [group.label for group in model.review.groups]
         self.assertIn("2 x *.sqlite3 - Runtime modified", labels)
-        self.assertTrue(any("external change(s) need an explicit choice" in w for w in model.warnings))
+        self.assertTrue(any("prefilled defaults" in w for w in model.warnings))
         self.assertIn("Runtime modified", model.details)
         self.assertNotIn("{'", model.details)
         rows_dict = dict(model.rows)
         self.assertEqual(rows_dict["Archive modlist source"], "mod: LoadOrder")
-        self.assertEqual(rows_dict["External changes"], "4 (3 Runtime modified, 0 Both changed, 1 Deleted at runtime)")
+        self.assertEqual(rows_dict["External changes"],
+                         "4 (3 Runtime modified, 0 Broken hardlink, 0 Both changed, 1 Deleted at runtime, 0 Staging source missing)")
 
 
 if __name__ == "__main__":

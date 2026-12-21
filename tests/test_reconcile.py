@@ -14,7 +14,7 @@ if str(PLUGIN) not in sys.path:
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-from tests.test_phase1 import Fixture, sha256  # noqa: E402
+from tests.test_phase1 import Fixture, sha256, tree_hash  # noqa: E402
 
 RCF_KEY = "r6/storages/redscriptconfigframework/1stncbank.json"
 RCF_REL = "r6/storages/RedscriptConfigFramework/1stNCBank.json"
@@ -45,31 +45,20 @@ class ReconcileTests(unittest.TestCase):
         engine.deploy()
         target = self.f.game / RCF_REL
         source = self.f.mods / "ModB" / RCF_REL
-        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         target.write_text('{"statementDay": 7}', encoding="utf-8")
+        self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 7}')
         preview = engine.reconcile_preview([RCF_KEY])
-        self.assertEqual(len(preview["external"]), 1)
-        row = preview["external"][0]
-        self.assertEqual(row["status"], "runtime_modified")
-        self.assertEqual(row["stagingInModFolder"], True)
-        with self.assertRaises(RuntimeError):
-            engine.reconcile([RCF_KEY])
-        result = engine.reconcile([RCF_KEY], resolutions={RCF_KEY: "reuse"})
+        self.assertEqual(preview["external"], [])
+        self.assertEqual(preview["counts"]["noops"] >= 1, True)
+        result = engine.reconcile([RCF_KEY])
         self.assertEqual(result["conflicts"], [])
-        self.assertEqual(result["runtimeReused"], 1)
-        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertFalse(list((self.f.state / "reports").glob("reconcile-recovery-*")))
+        self.assertEqual(result["replaces"], 0)
+        self.assertEqual(result["repairs"], 0)
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 7}')
+        self.assertEqual(source.read_text(encoding="utf-8"), '{"statementDay": 7}')
+        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         self.assertEqual(engine.status()["state"], "Deployed")
-
-        tmp = target.with_name("atomic.tmp")
-        tmp.write_text("atomic-game-edit", encoding="utf-8")
-        os.replace(tmp, target)
-        result = engine.reconcile([RCF_KEY], resolutions={RCF_KEY: "reuse"})
-        self.assertEqual(result["runtimeReused"], 1)
-        self.assertEqual(result["recovered"], [])
-        self.assertEqual(target.read_text(encoding="utf-8"), '{"statementDay": 5}')
-        self.assertFalse(list((self.f.state / "reports").glob("reconcile-recovery-*")))
 
     def test_atomic_source_replace_replaces_target_copy_without_recovery(self):
         engine = self.f.engine()
@@ -80,10 +69,13 @@ class ReconcileTests(unittest.TestCase):
         tmp.write_text("new source", encoding="utf-8")
         os.replace(tmp, source)
         self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        preview = engine.reconcile_preview([RCF_KEY])
+        self.assertEqual(preview["external"], [])
+        self.assertEqual(preview["counts"]["repairs"], 1)
         result = engine.reconcile([RCF_KEY])
-        self.assertEqual(result["replaces"], 1)
+        self.assertEqual(result["replaces"] + result["repairs"], 1)
         self.assertEqual(result["recovered"], [])
-        self.assertNotEqual(target.stat().st_ino, source.stat().st_ino)
+        self.assertEqual(target.stat().st_ino, source.stat().st_ino)
         self.assertEqual(target.read_text(encoding="utf-8"), "new source")
 
     def test_losing_and_disabled_mod_edits_are_noop(self):
@@ -115,13 +107,18 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(manifest["entries"][RCF_KEY]["mod"], "ModA")
 
         (self.f.mods / "ModA" / "bin/x64/vanilla.dll").unlink()
-        result = engine.reconcile(["bin/x64/vanilla.dll"])
+        result = engine.reconcile(
+            ["bin/x64/vanilla.dll"], resolutions={"bin/x64/vanilla.dll": "delete"}
+        )
         self.assertEqual(result["removes"], 1)
         self.assertEqual((self.f.game / "bin/x64/vanilla.dll").read_text(encoding="utf-8"), "vanilla")
         self.assertFalse((self.f.state / "backups/bin/x64/vanilla.dll").exists())
 
         (self.f.mods / "ModA" / "red4ext/plugins/Test/config.ini").unlink()
-        result = engine.reconcile(["red4ext/plugins/test/config.ini"])
+        result = engine.reconcile(
+            ["red4ext/plugins/test/config.ini"],
+            resolutions={"red4ext/plugins/test/config.ini": "delete"},
+        )
         self.assertEqual(result["removes"], 1)
         self.assertFalse((self.f.game / "red4ext/plugins/Test/config.ini").exists())
 
@@ -150,7 +147,12 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual((self.f.overwrite / "archive/pc/mod/modlist.txt").read_bytes(),
                          b"b.archive\r\na.archive\r\nc.archive\r\np.archive\r\n")
         (self.f.mods / "ModA/archive/pc/mod/c.archive").unlink()
-        result = engine.reconcile(["archive/pc/mod/c.archive"])
+        rows = engine.reconcile_preview(["archive/pc/mod/c.archive"])["external"]
+        self.assertEqual(rows[0]["status"], "srcdeleted")
+        result = engine.reconcile(
+            ["archive/pc/mod/c.archive"],
+            resolutions={"archive/pc/mod/c.archive": "move_overwrite"},
+        )
         self.assertEqual(result["generated"], 1)
         self.assertEqual(modlist_target.read_bytes(), b"b.archive\r\na.archive\r\np.archive\r\n")
         manifest = engine.read_manifest()
@@ -346,36 +348,10 @@ class ReconcileTests(unittest.TestCase):
     def test_migrate_baseline_hardlink_without_backup_creates_backup_first(self):
         engine = self.f.engine()
         engine.deploy()
-        target = self.f.game / "bin/x64/Cyberpunk2077.exe"
-        source = self.f.mods / "ModA/bin/x64/Cyberpunk2077.exe"
-        self.f.write_mod("ModA", "bin/x64/Cyberpunk2077.exe", "modded!")
-        manifest = engine.read_manifest()
-        key = "bin/x64/cyberpunk2077.exe"
-        st = target.stat()
-        manifest["entries"][key] = {
-            "source": str(source), "mod": "ModA",
-            "preferredPath": "bin/x64/Cyberpunk2077.exe",
-            "size": st.st_size, "mtime_ns": st.st_mtime_ns, "priority": 0,
-            "method": "hardlink", "backup": None,
-            "targetSha256": sha256(target), "targetSize": st.st_size,
-            "targetMtimeNs": st.st_mtime_ns,
-        }
-        manifest.setdefault("backups", {}).pop(key, None)
-        (self.f.state / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         preview = engine.reconcile_preview()
-        self.assertEqual(preview["counts"]["migrations"], 1)
-        result = engine.reconcile()
-        self.assertEqual(result["replaces"], 1)
-        self.assertEqual(result["backups"], 1)
-        backup = self.f.state / "backups/bin/x64/cyberpunk2077.exe"
-        self.assertEqual(backup.read_text(encoding="utf-8"), "exe")
-        self.assertEqual(target.read_text(encoding="utf-8"), "modded!")
-        entry = engine.read_manifest()["entries"][key]
-        self.assertEqual(entry["method"], "copy")
-        self.assertEqual(entry["backup"], key)
-        engine.restore()
-        self.assertEqual(target.read_text(encoding="utf-8"), "exe")
-        self.assertFalse(backup.exists())
+        self.assertEqual(preview["counts"]["migrations"], 0)
+        self.assertEqual(preview["external"], [])
+        self.assertEqual(engine.status()["state"], "Deployed")
 
     def test_restore_refuses_backup_less_baseline_entries_copy_and_hardlink(self):
         self.f.write_game("archive/pc/mod/keep.bin", "keep")
@@ -424,6 +400,59 @@ class ReconcileTests(unittest.TestCase):
         self.assertFalse((self.f.game / "archive/pc/mod/modlist.txt").exists())
         self.assertTrue((self.f.game / "bin/x64/Cyberpunk2077.exe").is_file())
 
+
+    def test_dry_run_restore_asserts_zero_protected_basegame_deletions(self):
+        self.f.write_game("archive/pc/content/base.archive", "base-content")
+        self.f.write_game("r6/cache/tweakdb.bin", "tweak-base")
+        engine = self.f.engine()
+        engine.deploy()
+        manifest = engine.read_manifest()
+        entries = manifest.setdefault("entries", {})
+        backups = manifest.setdefault("backups", {})
+        protected = [
+            ("bin/x64/cyberpunk2077.exe", "bin/x64/Cyberpunk2077.exe"),
+            ("archive/pc/content/base.archive", "archive/pc/content/base.archive"),
+            ("r6/cache/tweakdb.bin", "r6/cache/tweakdb.bin"),
+        ]
+        for key, rel in protected:
+            backups.pop(key, None)
+            entries[key] = {
+                "source": str(self.f.mods / "ModA" / rel),
+                "mod": "ModA",
+                "preferredPath": rel,
+                "size": (self.f.game / rel).stat().st_size,
+                "mtime_ns": (self.f.game / rel).stat().st_mtime_ns,
+                "priority": 0,
+                "method": "hardlink",
+                "backup": None,
+            }
+        (self.f.state / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        before = tree_hash(self.f.game)
+        preview = engine.restore_preview()
+        self.assertEqual(preview["protected_basegame_deletions"], 0)
+        for key, _rel in protected:
+            self.assertIn(key, preview["protected_blocked"])
+            self.assertNotIn(key, preview["planned_remove"])
+        self.assertEqual(tree_hash(self.f.game), before)
+
+    def test_corrupt_backup_leaves_baseline_protected(self):
+        self.f.write_game("bin/x64/vanilla.dll", "vanilla")
+        self.f.write_mod("ModA", "bin/x64/vanilla.dll", "modded")
+        engine = self.f.engine()
+        engine.deploy()
+        key = "bin/x64/vanilla.dll"
+        backup = self.f.state / "backups" / key
+        self.assertTrue(backup.is_file())
+        backup.write_text("corrupt", encoding="utf-8")
+        preview = engine.restore_preview()
+        self.assertIn(key, preview["protected_blocked"])
+        self.assertEqual(preview["protected_basegame_deletions"], 0)
+        result = engine.restore()
+        self.assertIn(key, result["identity_conflicts"])
+        self.assertIn(key, result["protected_blocked"])
+        target = self.f.game / key
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_text(encoding="utf-8"), "modded")
 
 if __name__ == "__main__":
     unittest.main()

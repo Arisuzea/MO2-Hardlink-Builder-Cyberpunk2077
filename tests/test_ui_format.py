@@ -169,17 +169,18 @@ class UiFormatTests(unittest.TestCase):
 
     def test_toolbar_state_text(self):
         clean = ui_format.build_toolbar_state("Clean", "Main", r"D:\Game", 0)
-        self.assertEqual((clean.primary_label, clean.status_text, clean.launch_enabled), ("Deploy", "Hardlink: Clean", False))
+        self.assertEqual((clean.primary_label, clean.status_text, clean.launch_enabled), ("Deploy", "Cyberpunk 2077: Clean", False))
         deployed = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 1234)
-        self.assertEqual((deployed.primary_label, deployed.status_text, deployed.launch_enabled), ("Restore", "Hardlink: Deployed (1,234 files)", True))
+        self.assertEqual((deployed.primary_label, deployed.status_text, deployed.launch_enabled), ("Restore", "Cyberpunk 2077: Deployed (1,234 files)", True))
         self.assertIn("'Main'", deployed.primary_tooltip)
         dirty = ui_format.build_toolbar_state("Dirty", "Main", r"D:\Game", 0)
         self.assertTrue(dirty.warning)
-        self.assertEqual(dirty.status_text, "Hardlink: Dirty")
+        self.assertEqual(dirty.status_text, "Cyberpunk 2077: Dirty (0 drift, 0 new, 0 blocked)")
         interrupted = ui_format.build_toolbar_state("Interrupted", "Main", r"D:\Game", 0)
         self.assertTrue(interrupted.warning)
         error = ui_format.build_toolbar_state("Error", "Main", r"D:\Game", 0)
         self.assertEqual(error.primary_action, "inspect")
+        self.assertEqual(error.status_text, "Cyberpunk 2077: State unreadable")
 
     def test_redeploy_toolbar_and_summary(self):
         deployed = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 12)
@@ -189,7 +190,7 @@ class UiFormatTests(unittest.TestCase):
         clean = ui_format.build_toolbar_state("Clean", "Main", r"D:\Game", 0)
         self.assertFalse(clean.redeploy_enabled)
         pending = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 12, pending_count=3)
-        self.assertEqual(pending.status_text, "Hardlink: 3 changes pending - Redeploy")
+        self.assertEqual(pending.status_text, "Cyberpunk 2077: Deployed (12 files) · 3 pending mod changes")
         summary = ui_format.build_result_summary(
             "reconcile",
             {"state": "Deployed", "adds": 1, "replaces": 2, "repairs": 3, "removes": 4, "noops": 5,
