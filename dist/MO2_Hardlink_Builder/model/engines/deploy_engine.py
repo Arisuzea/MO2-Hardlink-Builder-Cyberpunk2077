@@ -6,6 +6,8 @@ import itertools
 import os
 import shutil
 import stat as stat_module
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from ..state import (
     atomic_write_text,
     load_state,
     now_iso,
+    pid_running,
     read_json,
     save_state,
 )
@@ -24,8 +27,10 @@ from .baseline import (
     baseline_exists,
     baseline_stale_reason,
     capture_baseline,
+    exe_fingerprint,
     load_baseline,
     move_collision_safe,
+    prune_empty_dirs,
     scan_game_tree,
     write_baseline,
 )
@@ -39,12 +44,26 @@ from .restore_engine import (
     make_writable,
     move_path,
     remove_file,
+    remove_redundant_game_link,
     sha256_file,
 )
-from .scanner import GENERATED_MODLIST, is_separator_name, link_method_for_key, scan_profile
+from .scanner import (
+    GENERATED_MODLIST,
+    classify_mutable,
+    collect_mod_keys,
+    is_separator_name,
+    link_method_for_key,
+    scan_profile,
+)
 
 PLUGIN_VERSION = "6.5.0"
 SCHEMA_VERSION = 1
+RUN_SESSION_FILE = "run_session.json"
+LAST_SWEEP_FILE = "last_sweep.json"
+BASELINE_HYGIENE_KEYS = (
+    "r6/storages/redscriptconfigframework/combatevolved.cached.json",
+    "red4ext/plugins/redscope/redscope-internal.log.1",
+)
 ONE_GIB = 1024 * 1024 * 1024
 MAX_DIFF_BYTES = 1024 * 1024
 MAX_DIFF_CHARS = 6000
@@ -100,6 +119,110 @@ class DeploymentEngine:
     def _harvest_filter(self):
         return HarvestFilter.load(self.harvest_filter_path)
 
+    def _mod_inode_set(self):
+        inodes = set()
+        for base in (self.mods_dir, self.overwrite_dir):
+            if not base.is_dir():
+                continue
+            for root, _dirs, files in os.walk(str(base), followlinks=False):
+                for name in files:
+                    try:
+                        st = os.stat(ensure_long_path(Path(root) / name))
+                    except OSError:
+                        continue
+                    if st.st_nlink >= 1:
+                        inodes.add((int(st.st_dev), int(st.st_ino)))
+        return inodes
+
+    def _active_run_session(self):
+        path = self.state_dir / RUN_SESSION_FILE
+        if not path.is_file():
+            return None
+        data = read_json(path, default=None)
+        if isinstance(data, dict) and not data.get("exitSeen", False):
+            return data
+        return None
+
+    def begin_run_session(self, launch_source="mo2", pid=None):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        state = load_state(self.state_dir).get("state", "Clean")
+        data = {
+            "sessionId": uuid.uuid4().hex,
+            "launchSource": str(launch_source),
+            "pid": int(pid) if pid else None,
+            "startedAt": now_iso(),
+            "exitSeen": False,
+            "exeFingerprint": exe_fingerprint(self.game_root, self.game_executable),
+            "stateAtLaunch": state,
+        }
+        atomic_write_json(self.state_dir / RUN_SESSION_FILE, data)
+        return data
+
+    def mark_run_session_exited(self):
+        path = self.state_dir / RUN_SESSION_FILE
+        if not path.is_file():
+            return None
+        data = read_json(path, default=None)
+        if not isinstance(data, dict):
+            return None
+        if not data.get("exitSeen", False):
+            data["exitSeen"] = True
+            data["endedAt"] = now_iso()
+            atomic_write_json(path, data)
+        return data
+
+    def _session_still_running(self, session):
+        pid = (session or {}).get("pid")
+        if pid:
+            return pid_running(int(pid))
+        return bool(self._running())
+
+    def recover_startup_sweep(self):
+        """One-shot recovery sweep for stale sessions or runs outside MO2."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with InstanceLock(self.state_dir):
+            state = load_state(self.state_dir).get("state", "Clean")
+            if state not in ("Deployed", "Dirty"):
+                return {"state": state, "skipped": "not-deployed", "captured": 0,
+                        "conflicts": [], "failures": [], "blocked": []}
+            session = self._active_run_session()
+            if session is not None and self._session_still_running(session):
+                return {"state": state, "skipped": "process-running", "captured": 0,
+                        "conflicts": [], "failures": [], "blocked": [],
+                        "sessionId": session.get("sessionId")}
+            if session is not None:
+                self.mark_run_session_exited()
+        session_id = session.get("sessionId") if session is not None else None
+        result = self.sweep_runtime_files(relink_after_capture=True, session_id=session_id)
+        if session is not None:
+            result["recoveredSession"] = session_id
+        return result
+
+    def _record_last_sweep(self, result, baseline=None, session_id=None):
+        if not session_id:
+            try:
+                saved = read_json(self.state_dir / RUN_SESSION_FILE, default=None)
+                if isinstance(saved, dict):
+                    session_id = saved.get("sessionId")
+            except ValueError:
+                pass
+        payload = {
+            "completedAt": now_iso(),
+            "state": result.get("state"),
+            "captured": int(result.get("captured", 0) or 0),
+            "conflicts": list(result.get("conflicts") or []),
+            "failures": list(result.get("failures") or []),
+            "blocked": list(result.get("blocked") or []),
+            "skipped": result.get("skipped"),
+            "relinkAfterCapture": bool(result.get("relink_after_capture", True)),
+            "sessionId": session_id or result.get("sessionId"),
+            "baselineFingerprint": (baseline or {}).get("exeFingerprint"),
+        }
+        try:
+            atomic_write_json(self.state_dir / LAST_SWEEP_FILE, payload)
+        except OSError:
+            pass
+
     def _baseline_file_keys(self):
         path = self.state_dir / BASELINE_FILE
         try:
@@ -128,6 +251,8 @@ class DeploymentEngine:
         try:
             if not source.is_file() or not target.is_file():
                 return False
+            if is_same_file(source, target):
+                return True
             if source.stat().st_size != target.stat().st_size:
                 return False
             return sha256_file(source) == sha256_file(target)
@@ -430,7 +555,9 @@ class DeploymentEngine:
                     blockers.append(f"Target path is occupied by a directory: {item['preferredPath']}")
                     continue
                 try:
-                    same_file = target.stat().st_ino == Path(item["source"]).stat().st_ino
+                    tst = target.stat()
+                    sst = Path(item["source"]).stat()
+                    same_file = tst.st_ino == sst.st_ino and tst.st_dev == sst.st_dev
                 except OSError:
                     same_file = False
                 if same_file:
@@ -522,14 +649,31 @@ class DeploymentEngine:
                 or current.get("exeMtimeNs") != fingerprint.get("exeMtimeNs")):
             return True
         for key, info in (manifest.get("entries") or {}).items():
+            method = info.get("method") or link_method_for_key(key)
             src = Path(info.get("source", ""))
+            if method != "copy":
+                target = self.game_root / info.get("preferredPath", key)
+                try:
+                    tst = os.stat(ensure_long_path(target))
+                except OSError:
+                    return True
+                inode = info.get("inode")
+                dev = info.get("dev")
+                if (stat_module.S_ISREG(tst.st_mode) and int(tst.st_nlink) >= 1
+                        and inode is not None and int(tst.st_ino) == int(inode)
+                        and (dev is None or int(tst.st_dev) == int(dev))):
+                    if not src.is_file():
+                        return True
+                    # Intact hardlink: in-place edits hit staging directly and are not drift.
+                    continue
+                return True
             try:
                 st = os.stat(ensure_long_path(src))
             except OSError:
                 return True
             if st.st_size != info.get("size") or st.st_mtime_ns != info.get("mtime_ns"):
                 expected = info.get("sourceSha256") or info.get("sha256")
-                if link_method_for_key(key) == "copy" and expected:
+                if expected:
                     try:
                         if sha256_file(src) == expected:
                             continue
@@ -537,6 +681,27 @@ class DeploymentEngine:
                         return True
                 return True
         return False
+
+    def indicator_counts(self):
+        """Read-only counts for status pill, badges, and Review visibility."""
+        state = load_state(self.state_dir).get("state", "Clean")
+        if state not in ("Deployed", "Dirty"):
+            return {"drift": 0, "new": 0, "blocked": 0}
+        try:
+            plan = self.reconcile_preview()
+        except Exception:
+            return {"drift": 0, "new": 0, "blocked": 0}
+        external = plan.get("external") or []
+        unmanaged = plan.get("unmanaged") or []
+        drift = sum(
+            1 for row in external
+            if row.get("status") in ("runtime_modified", "both_changed", "deleted_runtime", "refchange", "srcdeleted")
+        )
+        new = sum(1 for row in unmanaged if row.get("status") == "new_unmanaged")
+        blocked = sum(1 for row in external if row.get("blocked")) + sum(
+            1 for row in unmanaged if row.get("status") == "pending_mod_collision"
+        )
+        return {"drift": drift, "new": new, "blocked": blocked}
 
     def status(self):
         try:
@@ -569,6 +734,17 @@ class DeploymentEngine:
             scope.add(normalize_key(text))
         return scope
 
+    def _is_overwrite_owned(self, info):
+        if not isinstance(info, dict):
+            return False
+        if info.get("mod") == "Overwrite":
+            return True
+        source = Path(info.get("source", ""))
+        try:
+            return _within(source, self.overwrite_dir)
+        except OSError:
+            return False
+
     def _classify_key(self, key, old, new):
         if old is None and new is not None:
             return "add"
@@ -582,6 +758,21 @@ class DeploymentEngine:
                 return "noop"
             return "repair"
         return "noop"
+
+    def _hardlink_intact(self, target, old):
+        try:
+            st = os.stat(ensure_long_path(target))
+        except OSError:
+            return False
+        if not stat_module.S_ISREG(st.st_mode) or int(st.st_nlink) < 1:
+            return False
+        inode = old.get("inode")
+        if inode is None:
+            return False
+        if int(st.st_ino) != int(inode):
+            return False
+        dev = old.get("dev")
+        return dev is None or int(st.st_dev) == int(dev)
 
     def _source_changed(self, old):
         src = Path(old.get("source", ""))
@@ -674,7 +865,8 @@ class DeploymentEngine:
             warnings.append("Vanilla backup exists for this path.")
         return warnings
 
-    def _external_row(self, key, status, old, new, target, target_sha=None, source_changed=False):
+    def _external_row(self, key, status, old, new, target, target_sha=None, source_changed=False,
+                      baseline_keys=None, backups=None):
         staging = Path(new["source"])
         staging_sig = _stat_sig(staging)
         game_sig = _stat_sig(target) if target is not None else None
@@ -682,17 +874,36 @@ class DeploymentEngine:
         staging_stat = staging.stat() if staging.is_file() else None
         if status == "deleted_runtime":
             diff, diff_note = "", "File is absent in the game root."
+        elif status == "srcdeleted":
+            diff, diff_note = "", "Staging source is missing."
         else:
             diff, diff_note = self._diff_preview(staging, target)
         fallbacks = self._fallback_warnings(key, new) if status == "deleted_runtime" else []
+        old_entry = old or {}
+        method = old_entry.get("method") or new.get("method") or link_method_for_key(key)
+        baseline_keys = self._baseline_file_keys() if baseline_keys is None else baseline_keys
+        baseline = key in baseline_keys
+        backup = self._has_backup(key, backups or {})
+        mutable_rule = classify_mutable(key)
+        st_nlink = old_entry.get("nlinkAfterDeploy")
+        if game_stat is not None:
+            st_nlink = int(game_stat.st_nlink)
+        st_ino = old_entry.get("inode")
+        if game_stat is not None:
+            st_ino = int(game_stat.st_ino)
+        st_dev = old_entry.get("dev")
+        if game_stat is not None:
+            st_dev = int(game_stat.st_dev)
         return {
             "key": key,
             "path": new.get("preferredPath", key),
             "mod": new.get("mod") or "Overwrite",
+            "owner": new.get("mod") or "Overwrite",
             "stagingMod": new.get("mod"),
             "oldMod": old.get("mod"),
             "status": status,
             "stagingPath": str(staging),
+            "source": str(staging),
             "stagingSize": staging_sig[0] if staging_sig else None,
             "stagingMtimeNs": staging_sig[1] if staging_sig else None,
             "gameSize": game_sig[0] if game_sig else None,
@@ -707,9 +918,90 @@ class DeploymentEngine:
             "oldMtimeNs": old.get("mtime_ns"),
             "newSize": new.get("size"),
             "newMtimeNs": new.get("mtime_ns"),
+            "method": method,
+            "fallbackReason": old_entry.get("fallbackReason"),
+            "deleteBlocked": bool(status == "srcdeleted" and baseline and not backup),
+            "mutableRule": mutable_rule,
+            "baseline": baseline,
+            "backup": "ok" if backup else "missing",
+            "st_ino": st_ino,
+            "st_dev": st_dev,
+            "st_nlink": st_nlink,
+            "inode": st_ino,
+            "dev": st_dev,
+            "manifestInode": old_entry.get("inode"),
+            "manifestDev": old_entry.get("dev"),
+            "broken": status in ("refchange", "both_changed"),
+            "srcDeleted": status == "srcdeleted",
+            "nlinkAfterDeploy": st_nlink,
+            "sha256": target_sha or old_entry.get("targetSha256"),
+            "blocked": bool(baseline and not backup) and status != "srcdeleted",
+            "domain": None,
             "_oldEntry": old,
             "_newEntry": new,
         }
+
+    def _enabled_mod_keys(self, hf):
+        enabled_keys = {}
+        for mod_name in self.active_mods:
+            folder = self.mods_dir / mod_name
+            if is_separator_name(mod_name) or (folder / "mo2_separator.txt").is_file():
+                continue
+            for key in collect_mod_keys(self.mods_dir, mod_name, hf):
+                enabled_keys[key] = mod_name
+        return enabled_keys
+
+    def unmanaged_preview(self):
+        """Read-only list of untracked game-root files for the Review dialog."""
+        state = load_state(self.state_dir).get("state", "Clean")
+        if state not in ("Deployed", "Dirty"):
+            return []
+        manifest = self.read_manifest()
+        if not isinstance(manifest, dict):
+            return []
+        baseline = load_baseline(self.state_dir)
+        if baseline is None or baseline_stale_reason(baseline, self.game_root, self.game_executable):
+            return []
+        hf = self._harvest_filter()
+        untracked, _all_dirs = scan_game_tree(self.game_root, baseline, manifest, hf)
+        enabled_keys = self._enabled_mod_keys(hf)
+        rows = []
+        for rel, key in untracked:
+            path = self.game_root / rel
+            try:
+                st = path.stat()
+                size, mtime_ns = int(st.st_size), int(st.st_mtime_ns)
+                st_ino, st_dev, st_nlink = int(st.st_ino), int(st.st_dev), int(st.st_nlink)
+            except OSError:
+                size = mtime_ns = st_ino = st_dev = st_nlink = None
+            pending = key in enabled_keys
+            mod_name = enabled_keys.get(key, "Unmanaged")
+            rows.append({
+                "key": key,
+                "path": rel,
+                "mod": mod_name,
+                "owner": mod_name,
+                "status": "pending_mod_collision" if pending else "new_unmanaged",
+                "stagingPath": str(path),
+                "source": str(path),
+                "stagingSize": size,
+                "stagingMtimeNs": mtime_ns,
+                "gameSize": size,
+                "gameMtimeNs": mtime_ns,
+                "method": link_method_for_key(key),
+                "mutableRule": classify_mutable(key),
+                "baseline": False,
+                "backup": "missing",
+                "st_ino": st_ino,
+                "st_dev": st_dev,
+                "st_nlink": st_nlink,
+                "blocked": pending,
+                "diff": "",
+                "diffNote": "New untracked file in the game root.",
+                "fallbackWarnings": [],
+                "stagingInModFolder": False,
+            })
+        return rows
 
     def _plan_reconcile(self, manifest, desired, target_paths):
         old_entries = manifest.get("entries") or {}
@@ -745,6 +1037,18 @@ class DeploymentEngine:
                 new_by_key[key] = item
                 ops.append((key, "add", None, item, None))
                 continue
+            if new is None:
+                old_source = Path(old.get("source", ""))
+                target = self.game_root / old.get("preferredPath", key)
+                if not old_source.is_file() and target.is_file():
+                    new_item = dict(old)
+                    new_item["method"] = old.get("method") or "hardlink"
+                    new_by_key[key] = new_item
+                    external.append(self._external_row(
+                        key, "srcdeleted", old, new_item, target, None, True,
+                        baseline_keys=baseline_keys, backups=backups,
+                    ))
+                    continue
             if key in baseline_keys and not self._has_backup(key, backups):
                 target = self.game_root / old.get("preferredPath", key)
                 if new is None or (target.is_file() and self._files_identical(Path(new["source"]), target)):
@@ -759,7 +1063,7 @@ class DeploymentEngine:
                         extra = {"runtime_modified": copy_target_modified(target, old)}
                 ops.append((key, "remove", old, None, extra))
                 continue
-            if link_method_for_key(key) == "copy":
+            if (old.get("method") or "").lower() == "copy":
                 new_item = dict(new)
                 new_item["method"] = "copy"
                 new_by_key[key] = new_item
@@ -776,7 +1080,8 @@ class DeploymentEngine:
                 target = self.game_root / new_item["preferredPath"]
                 if not target.exists():
                     external.append(self._external_row(
-                        key, "deleted_runtime", old, new_item, target, None, src_changed
+                        key, "deleted_runtime", old, new_item, target, None, src_changed,
+                        baseline_keys=baseline_keys, backups=backups,
                     ))
                     continue
                 if not target.is_file():
@@ -785,10 +1090,14 @@ class DeploymentEngine:
                 diverged, target_sha = self._target_diverged(old, target)
                 if diverged and src_sha and target_sha and target_sha == src_sha:
                     diverged = False
+                if diverged and self._is_overwrite_owned(old):
+                    ops.append((key, "sync-overwrite", old, new_item, {"targetSha": target_sha}))
+                    continue
                 if diverged:
                     status = "both_changed" if src_changed else "runtime_modified"
                     external.append(self._external_row(
-                        key, status, old, new_item, target, target_sha, src_changed
+                        key, status, old, new_item, target, target_sha, src_changed,
+                        baseline_keys=baseline_keys, backups=backups,
                     ))
                     continue
                 if old.get("method") != "copy":
@@ -798,8 +1107,40 @@ class DeploymentEngine:
                 else:
                     ops.append((key, "noop", old, new_item, None))
                 continue
-            new_by_key[key] = new
-            ops.append((key, self._classify_key(key, old, new), old, new, None))
+            new_item = dict(new)
+            new_item["method"] = "hardlink"
+            new_by_key[key] = new_item
+            source = Path(new_item["source"])
+            target = self.game_root / new_item["preferredPath"]
+            if not target.exists():
+                external.append(self._external_row(
+                    key, "deleted_runtime", old, new_item, target, None, False,
+                    baseline_keys=baseline_keys, backups=backups,
+                ))
+                continue
+            if not target.is_file():
+                ops.append((key, "conflict", old, new_item, None))
+                continue
+            same_source = str(old.get("source", "")).casefold() == str(new_item.get("source", "")).casefold()
+            src_changed = True
+            if same_source:
+                try:
+                    src_st = source.stat()
+                    src_changed = (
+                        int(src_st.st_size) != old.get("size")
+                        or int(src_st.st_mtime_ns) != old.get("mtime_ns")
+                    )
+                except OSError:
+                    src_changed = True
+            if self._hardlink_intact(target, old):
+                # Intact target plus staging change is a silent relink, not external drift.
+                ops.append((key, self._classify_key(key, old, new_item), old, new_item, None))
+                continue
+            status = "both_changed" if src_changed else "refchange"
+            external.append(self._external_row(
+                key, status, old, new_item, target, None, src_changed,
+                baseline_keys=baseline_keys, backups=backups,
+            ))
 
         check_generated = (
             scope is None
@@ -850,7 +1191,7 @@ class DeploymentEngine:
         plan = self._plan_reconcile(manifest, desired, target_paths)
         counts = {
             "adds": 0, "replaces": 0, "repairs": 0, "removes": 0, "noops": 0,
-            "migrations": 0,
+            "migrations": 0, "overwriteSyncs": 0,
         }
         for _key, op, _old, _new, _extra in plan["ops"]:
             if op == "add":
@@ -863,11 +1204,16 @@ class DeploymentEngine:
                 counts["removes"] += 1
             elif op == "migrate":
                 counts["migrations"] += 1
+            elif op == "sync-overwrite":
+                counts["overwriteSyncs"] += 1
             elif op == "noop" or op == "skip":
                 counts["noops"] += 1
             elif op == "conflict":
                 counts["replaces"] += 0
-        status_counts = {"runtime_modified": 0, "both_changed": 0, "deleted_runtime": 0}
+        status_counts = {
+            "runtime_modified": 0, "refchange": 0, "both_changed": 0,
+            "deleted_runtime": 0, "srcdeleted": 0,
+        }
         for row in plan["external"]:
             status_counts[row["status"]] = status_counts.get(row["status"], 0) + 1
         public_rows = []
@@ -880,6 +1226,7 @@ class DeploymentEngine:
             "counts": counts,
             "external": public_rows,
             "externalCounts": status_counts,
+            "unmanaged": self.unmanaged_preview(),
             "modlist": plan["modlist"],
             "generatedChanged": plan["generated_changed"],
         }
@@ -1118,6 +1465,24 @@ class DeploymentEngine:
 
     # ---------- reconcile apply ----------
 
+    def _install_restaged(self, item, source, key, backups):
+        item["source"] = str(source)
+        item["method"] = "hardlink"
+        item.pop("fallbackReason", None)
+        self._place_entry(item)
+        try:
+            st_s = os.stat(ensure_long_path(source))
+            item["size"] = int(st_s.st_size)
+            item["mtime_ns"] = int(st_s.st_mtime_ns)
+            item["targetSize"] = int(st_s.st_size)
+        except OSError:
+            pass
+        item["backup"] = key if self._has_backup(key, backups) else item.get("backup")
+        if item.get("method") == "hardlink":
+            item.pop("targetSha256", None)
+            item.pop("sourceSha256", None)
+        return item
+
     def _apply_external_row(self, row, old, new, choice, manifest, result, stamp):
         state_dir = self.state_dir
         key = row["key"]
@@ -1126,7 +1491,10 @@ class DeploymentEngine:
         game = self.game_root / rel
         staging = Path(row["stagingPath"])
         expected_game = None if status == "deleted_runtime" else (row.get("gameSize"), row.get("gameMtimeNs"))
-        expected_staging = (row.get("stagingSize"), row.get("stagingMtimeNs"))
+        expected_staging = (
+            None if (row.get("stagingSize") is None and row.get("stagingMtimeNs") is None)
+            else (row.get("stagingSize"), row.get("stagingMtimeNs"))
+        )
         if _stat_sig(game) != expected_game or _stat_sig(staging) != expected_staging:
             result["conflicts"].append(key)
             result["reflagged"].append(key)
@@ -1136,27 +1504,12 @@ class DeploymentEngine:
             result["runtimeKeepMapped"] += 1
             result["mappedKeys"].append(key)
         entries = manifest.setdefault("entries", {})
+        backups = manifest.setdefault("backups", {})
         if status == "deleted_runtime":
             if choice == "reuse":
-                self._atomic_copy_file(staging, game)
-                st_g = os.stat(ensure_long_path(game))
-                item = dict(new)
-                item["method"] = "copy"
-                item["source"] = str(staging)
-                sha = sha256_file(staging)
-                st_s = staging.stat()
-                item.update({
-                    "sourceSha256": sha,
-                    "size": int(st_s.st_size),
-                    "mtime_ns": int(st_s.st_mtime_ns),
-                    "targetSize": int(st_g.st_size),
-                    "targetMtimeNs": int(st_g.st_mtime_ns),
-                    "targetSha256": sha,
-                    "inode": int(st_g.st_ino),
-                    "dev": int(st_g.st_dev),
-                    "nlinkAfterDeploy": int(st_g.st_nlink),
-                    "backup": key if key in (manifest.get("backups") or {}) else None,
-                })
+                item = dict(new or old or {})
+                item.setdefault("preferredPath", rel)
+                self._install_restaged(item, staging, key, backups)
                 entries[key] = item
                 result["runtimeReused"] += 1
             else:
@@ -1170,29 +1523,45 @@ class DeploymentEngine:
                     result["deletedFallbackWarnings"].append({"key": key, "warning": warning})
             return
 
+        if status == "srcdeleted":
+            if choice == "delete":
+                if key in self._baseline_file_keys() and not self._has_backup(key, backups):
+                    raise RuntimeError(
+                        f"Refusing to delete baseline file without a verified backup: {key}"
+                    )
+                if not identity_matches(game, old):
+                    result["conflicts"].append(key)
+                    result["reflagged"].append(key)
+                    return
+                remove_file(game)
+                if key in backups:
+                    self._restore_backup(key, game, backups)
+                entries.pop(key, None)
+                result["runtimeDeleted"] = result.get("runtimeDeleted", 0) + 1
+                result["removes"] += 1
+                return
+            recovery_root = state_dir / "reports" / f"runtime-removed-{stamp}"
+            action = move_collision_safe(game, self.overwrite_dir / rel, recovery_root, rel)
+            if action == "conflict":
+                result["conflicts"].append(key)
+                return
+            if action == "samefile" and not remove_redundant_game_link(game, self.overwrite_dir / rel):
+                result["conflicts"].append(key)
+                return
+            entries.pop(key, None)
+            result["runtimeMovedToOverwrite"] = result.get("runtimeMovedToOverwrite", 0) + 1
+            result["removes"] += 1
+            return
+
         if choice == "overwrite":
             backup = state_dir / "reports" / f"runtime-replaced-{stamp}" / rel
             backup.parent.mkdir(parents=True, exist_ok=True)
             make_writable(staging)
             shutil.copy2(ensure_long_path(staging), ensure_long_path(backup))
             self._atomic_copy_file(game, staging)
-            sha = sha256_file(staging)
-            st_s = staging.stat()
-            st_g = game.stat()
             item = dict(old or {})
-            item.update({
-                "method": "copy",
-                "source": str(staging),
-                "sourceSha256": sha,
-                "size": int(st_s.st_size),
-                "mtime_ns": int(st_s.st_mtime_ns),
-                "targetSize": int(st_g.st_size),
-                "targetMtimeNs": int(st_g.st_mtime_ns),
-                "targetSha256": sha,
-                "inode": int(st_g.st_ino),
-                "dev": int(st_g.st_dev),
-                "nlinkAfterDeploy": int(st_g.st_nlink),
-            })
+            item["preferredPath"] = rel
+            self._install_restaged(item, staging, key, backups)
             entries[key] = item
             result["runtimeOverwrites"] += 1
             result["runtimeReplaced"] += 1
@@ -1205,25 +1574,9 @@ class DeploymentEngine:
             make_writable(game)
             shutil.copy2(ensure_long_path(game), ensure_long_path(backup))
             result["runtimeBackups"] += 1
-        self._atomic_copy_file(staging, game)
-        sha = sha256_file(staging)
-        st_s = staging.stat()
-        st_g = game.stat()
-        item = dict(new)
-        item["method"] = "copy"
-        item["source"] = str(staging)
-        item.update({
-            "sourceSha256": sha,
-            "size": int(st_s.st_size),
-            "mtime_ns": int(st_s.st_mtime_ns),
-            "targetSize": int(st_g.st_size),
-            "targetMtimeNs": int(st_g.st_mtime_ns),
-            "targetSha256": sha,
-            "inode": int(st_g.st_ino),
-            "dev": int(st_g.st_dev),
-            "nlinkAfterDeploy": int(st_g.st_nlink),
-            "backup": key if key in (manifest.get("backups") or {}) else None,
-        })
+        item = dict(new or old or {})
+        item["preferredPath"] = rel
+        self._install_restaged(item, staging, key, backups)
         entries[key] = item
         result["runtimeReused"] += 1
 
@@ -1255,6 +1608,15 @@ class DeploymentEngine:
                     if choice not in ("reuse", "keep"):
                         unresolved.append(key)
                         continue
+                elif row["status"] == "srcdeleted":
+                    if choice == "delete" and (row.get("deleteBlocked") or row.get("blocked")):
+                        raise RuntimeError(
+                            f"Refusing to delete baseline file without a verified backup: {key}"
+                        )
+                    allowed = ("move_overwrite", "delete") if not (row.get("deleteBlocked") or row.get("blocked")) else ("move_overwrite",)
+                    if choice not in allowed:
+                        unresolved.append(key)
+                        continue
                 elif choice not in ("overwrite", "reuse", "keep"):
                     unresolved.append(key)
                     continue
@@ -1271,7 +1633,8 @@ class DeploymentEngine:
                 "conflicts": [], "recovered": [],
                 "runtimeOverwrites": 0, "runtimeReused": 0, "runtimeKept": 0,
                 "runtimeKeepMapped": 0, "runtimeBackups": 0, "runtimeDeleted": 0,
-                "runtimeReplaced": 0, "mappedKeys": [], "reflagged": [],
+                "runtimeReplaced": 0, "runtimeMovedToOverwrite": 0,
+                "mappedKeys": [], "reflagged": [],
                 "deletedFallbackWarnings": [],
                 "skippedIdentical": 0, "releasedBaseline": [],
                 "modlist": desired.get("modlist") or {},
@@ -1323,6 +1686,32 @@ class DeploymentEngine:
                         result["noops"] += 1
                         continue
 
+                    if op == "sync-overwrite":
+                        target = self.game_root / old.get("preferredPath", key)
+                        source = Path(old.get("source", ""))
+                        self._atomic_copy_file(target, source)
+                        st_s = source.stat()
+                        st_t = target.stat()
+                        sha = sha256_file(source)
+                        item = dict(old)
+                        item.update({
+                            "method": "copy",
+                            "source": str(source),
+                            "sourceSha256": sha,
+                            "size": int(st_s.st_size),
+                            "mtime_ns": int(st_s.st_mtime_ns),
+                            "targetSize": int(st_t.st_size),
+                            "targetMtimeNs": int(st_t.st_mtime_ns),
+                            "targetSha256": sha,
+                            "inode": int(st_t.st_ino),
+                            "dev": int(st_t.st_dev),
+                            "nlinkAfterDeploy": int(st_t.st_nlink),
+                        })
+                        entries[key] = item
+                        result["runtimeOverwriteSynced"] = result.get("runtimeOverwriteSynced", 0) + 1
+                        result["noops"] += 1
+                        continue
+
                     if op == "noop":
                         item = dict(new)
                         item["backup"] = key if self._has_backup(key, backups) else None
@@ -1368,28 +1757,6 @@ class DeploymentEngine:
                             if key in baseline_keys and not self._has_backup(key, backups):
                                 self._backup_existing(key, target, backups, result)
                                 item["backup"] = key
-                        if item.get("method") == "copy":
-                            if target.exists():
-                                remove_file(target)
-                                removed_targets.append(target)
-                            self._place_entry(item)
-                            entries[key] = item
-                            result["replaces"] += 1
-                            continue
-                        if target.exists():
-                            if is_same_file(target, item["source"]):
-                                self._adopt_existing(
-                                    item, target, item.get("method"),
-                                    baseline_keys=baseline_keys, backups=backups,
-                                )
-                                entries[key] = item
-                                result["replaces"] += 1
-                                continue
-                            if not identity_matches(target, old):
-                                result["conflicts"].append(key)
-                                continue
-                            remove_file(target)
-                            removed_targets.append(target)
                         self._place_entry(item)
                         entries[key] = item
                         result["replaces"] += 1
@@ -1534,68 +1901,159 @@ class DeploymentEngine:
             state = load_state(self.state_dir).get("state", "Clean")
             if state != "Clean" or (self.state_dir / "manifest.json").is_file():
                 raise RuntimeError("Restore the deployment and remove its manifest before refreshing the clean baseline.")
+            if (self.state_dir / "journal.txt").is_file():
+                raise RuntimeError("Finish or clear the deployment journal before refreshing the clean baseline.")
+            if self._active_run_session() is not None:
+                raise RuntimeError("A game run session is still active; finish the run before refreshing the clean baseline.")
             self._process_cache = None
             procs = self._running()
             if procs:
                 raise RuntimeError("Running process blocks baseline refresh: " + ", ".join(procs))
-            data = capture_baseline(self.game_root, self.game_executable, self._harvest_filter())
+            data = capture_baseline(
+                self.game_root, self.game_executable, self._harvest_filter(),
+                mod_inodes=self._mod_inode_set(),
+            )
+            if data.get("skippedLinked"):
+                raise RuntimeError(
+                    "Game root contains linked files; cannot refresh clean baseline: "
+                    + ", ".join(data["skippedLinked"])
+                )
+            recaptured = [key for key in BASELINE_HYGIENE_KEYS if key in (data.get("files") or {})]
+            if recaptured:
+                raise RuntimeError(
+                    "Refresh blocked: runtime artifacts would re-enter the clean baseline: "
+                    + ", ".join(recaptured)
+                    + ". Remove them from the game root (they belong in overwrite/) and retry."
+                )
             write_baseline(self.state_dir, data)
             return {
                 "state": "Clean",
                 "files": len(data["files"]),
                 "dirs": len(data["dirs"]),
                 "exeFingerprint": data["exeFingerprint"],
+                "filterVersion": data.get("filterVersion"),
+                "filterHash": data.get("filterHash"),
+                "skippedLinked": data.get("skippedLinked") or [],
             }
 
-    def sweep_runtime_files(self):
-        """Mode 2: capture untracked runtime files to overwrite and relink them."""
+    def _retry_io(self, fn, delays=(0.15, 0.3, 0.6)):
+        last = None
+        for delay in (*delays, None):
+            try:
+                return fn()
+            except OSError as exc:
+                last = exc
+                if delay is None:
+                    raise
+                time.sleep(delay)
+        raise last
+
+    def sweep_runtime_files(self, relink_after_capture=True, session_id=None):
+        """Capture untracked runtime files to overwrite, optionally relinking them."""
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             state = load_state(self.state_dir).get("state", "Clean")
+            session = self._active_run_session()
+            resolved_session_id = session_id or (session or {}).get("sessionId")
             result = {
                 "state": state, "captured": 0, "samefile": [],
                 "conflicts": [], "failures": [], "capturedKeys": [], "skipped": None,
+                "overwriteSynced": [], "pendingModCollisions": [], "blocked": [],
+                "moved_to_overwrite": 0, "relinked": 0, "prunedDirs": 0,
+                "relink_after_capture": bool(relink_after_capture),
+                "sessionId": resolved_session_id,
             }
+
+            def finish(res, baseline=None):
+                self._record_last_sweep(res, baseline, resolved_session_id)
+                return res
+
             if state not in ("Deployed", "Dirty"):
                 result["skipped"] = "not-deployed"
-                return result
+                return finish(result, None)
             self._process_cache = None
             procs = self._running()
             if procs:
                 result["skipped"] = "process-running"
                 result["processes"] = procs
-                return result
+                return finish(result, None)
             manifest = self.read_manifest()
             if not isinstance(manifest, dict):
                 result["skipped"] = "manifest-missing"
-                return result
+                return finish(result, None)
             baseline = load_baseline(self.state_dir)
             if baseline is None:
                 result["skipped"] = "baseline-missing"
-                return result
+                return finish(result, None)
             stale = baseline_stale_reason(baseline, self.game_root, self.game_executable)
             if stale:
                 result["skipped"] = "baseline-stale"
                 result["reason"] = stale
-                return result
+                return finish(result, baseline)
 
-            untracked, _all_dirs = scan_game_tree(
-                self.game_root, baseline, manifest, self._harvest_filter()
-            )
-            if not untracked:
-                return result
             entries = manifest.setdefault("entries", {})
             backups = manifest.setdefault("backups", {})
             baseline_keys = set((baseline or {}).get("files") or {})
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             conflict_root = self.state_dir / "reports" / f"overwrite-conflicts-{stamp}"
             changed = False
+            for key, info in list(entries.items()):
+                if info.get("method") != "copy" or not self._is_overwrite_owned(info):
+                    continue
+                target = self.game_root / info.get("preferredPath", key)
+                source = Path(info.get("source", ""))
+                try:
+                    if not target.is_file() or not source.is_file() or not copy_target_modified(target, info):
+                        continue
+                    self._atomic_copy_file(target, source)
+                    st_s = source.stat()
+                    st_t = target.stat()
+                    sha = sha256_file(source)
+                    info.update({
+                        "sourceSha256": sha,
+                        "size": int(st_s.st_size),
+                        "mtime_ns": int(st_s.st_mtime_ns),
+                        "targetSize": int(st_t.st_size),
+                        "targetMtimeNs": int(st_t.st_mtime_ns),
+                        "targetSha256": sha,
+                        "inode": int(st_t.st_ino),
+                        "dev": int(st_t.st_dev),
+                        "nlinkAfterDeploy": int(st_t.st_nlink),
+                    })
+                    result["overwriteSynced"].append(key)
+                    changed = True
+                except OSError as exc:
+                    result["failures"].append({"key": key, "error": str(exc)})
+                    changed = True
+
+            hf = self._harvest_filter()
+            untracked, _all_dirs = scan_game_tree(
+                self.game_root, baseline, manifest, hf
+            )
+            enabled_keys = self._enabled_mod_keys(hf)
+            runtime_parent_dirs = set()
+
+            def remember_parent(target: Path):
+                try:
+                    rel_parent = target.parent.relative_to(self.game_root)
+                except ValueError:
+                    return
+                parts = rel_parent.parts
+                for i in range(1, len(parts) + 1):
+                    runtime_parent_dirs.add("/".join(parts[:i]))
+
             for rel, key in untracked:
                 src = self.game_root / rel
                 dst = self.overwrite_dir / rel
+                if key in enabled_keys:
+                    mod_name = enabled_keys[key]
+                    result["pendingModCollisions"].append({"key": key, "mod": mod_name, "path": rel})
+                    result["blocked"].append(key)
+                    changed = True
+                    continue
                 result["capturedKeys"].append(key)
                 try:
-                    action = move_collision_safe(src, dst, conflict_root, rel)
+                    action = self._retry_io(lambda: move_collision_safe(src, dst, conflict_root, rel))
                     if action == "samefile":
                         item = {
                             "source": str(dst), "mod": "Overwrite", "preferredPath": rel,
@@ -1614,6 +2072,7 @@ class DeploymentEngine:
                         continue
                     if action == "conflict":
                         result["conflicts"].append(key)
+                        remember_parent(src)
                         changed = True
                         continue
                     item = {
@@ -1623,48 +2082,81 @@ class DeploymentEngine:
                         "backup": key if key in backups else None,
                         "method": link_method_for_key(key),
                     }
-                    try:
-                        self._place_entry(item)
-                    except Exception:
+                    if relink_after_capture:
                         try:
-                            if not src.exists() and dst.exists():
-                                move_path(dst, src)
-                        except OSError:
-                            pass
-                        raise
+                            self._place_entry(item)
+                        except Exception:
+                            try:
+                                if not src.exists() and dst.exists():
+                                    move_path(dst, src)
+                            except OSError:
+                                pass
+                            raise
+                        result["relinked"] += 1
+                    else:
+                        st = os.stat(ensure_long_path(dst))
+                        sha = sha256_file(dst)
+                        item.update({
+                            "method": link_method_for_key(key),
+                            "fallbackReason": None,
+                            "sourceSha256": sha,
+                            "size": int(st.st_size),
+                            "mtime_ns": int(st.st_mtime_ns),
+                            "targetSize": int(st.st_size),
+                            "targetMtimeNs": int(st.st_mtime_ns),
+                            "targetSha256": sha,
+                            "inode": int(st.st_ino),
+                            "dev": int(st.st_dev),
+                            "nlinkAfterDeploy": int(st.st_nlink),
+                        })
                     entries[key] = item
                     result["captured"] += 1
+                    result["moved_to_overwrite"] += 1
+                    if not relink_after_capture:
+                        remember_parent(src)
                     changed = True
                 except Exception as exc:
                     result["failures"].append({"key": key, "error": str(exc)})
                     changed = True
+            if runtime_parent_dirs:
+                result["prunedDirs"] = prune_empty_dirs(
+                    self.game_root, runtime_parent_dirs, baseline.get("dirs") or []
+                )
             if changed:
-                state_after = "Dirty" if (state == "Dirty" or result["conflicts"] or result["failures"]) else "Deployed"
-                manifest["completedAt"] = now_iso()
-                manifest["state"] = state_after
-                atomic_write_json(self.state_dir / "manifest.json", manifest)
-                manifest_hash = hashlib.sha256(
-                    (self.state_dir / "manifest.json").read_bytes()
-                ).hexdigest()
-                save_state(self.state_dir, {
-                    "state": state_after,
-                    "profile": self.profile_name,
-                    "gameRoot": str(self.game_root),
-                    "manifestHash": manifest_hash,
-                })
-                result["state"] = state_after
-            return result
+                self._save_sweep_state(manifest, state, result)
+            return finish(result, baseline)
+
+    def _save_sweep_state(self, manifest, state, result):
+        state_after = "Dirty" if (
+            state == "Dirty" or result["conflicts"] or result["failures"] or result.get("blocked")
+        ) else "Deployed"
+        manifest["completedAt"] = now_iso()
+        manifest["state"] = state_after
+        atomic_write_json(self.state_dir / "manifest.json", manifest)
+        manifest_hash = hashlib.sha256(
+            (self.state_dir / "manifest.json").read_bytes()
+        ).hexdigest()
+        save_state(self.state_dir, {
+            "state": state_after,
+            "profile": self.profile_name,
+            "gameRoot": str(self.game_root),
+            "manifestHash": manifest_hash,
+        })
+        result["state"] = state_after
 
     # ---------- deploy ----------
 
     def _atomic_copy_file(self, src, dst) -> None:
-        """Copy via sibling temp + os.replace; never write onto a shared inode."""
+        """Copy via sibling temp + fsync + os.replace; never write onto a shared inode."""
         src = Path(src)
         dst = Path(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f"{dst.name}.tmp-{os.getpid()}-{next(_TMP_COUNTER)}")
         try:
-            shutil.copyfile(ensure_long_path(src), ensure_long_path(tmp))
+            with open(ensure_long_path(src), "rb") as source, open(ensure_long_path(tmp), "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
             if os.path.getsize(ensure_long_path(tmp)) != os.path.getsize(ensure_long_path(src)):
                 raise OSError(f"Copy size mismatch for {src} -> {dst}")
             if dst.exists():
@@ -1877,10 +2369,16 @@ class DeploymentEngine:
 
             baseline_captured = False
             if not baseline_present and not baseline_missing:
-                write_baseline(
-                    self.state_dir,
-                    capture_baseline(self.game_root, self.game_executable, self._harvest_filter()),
+                baseline_data = capture_baseline(
+                    self.game_root, self.game_executable, self._harvest_filter(),
+                    mod_inodes=self._mod_inode_set(),
                 )
+                if baseline_data.get("skippedLinked"):
+                    raise RuntimeError(
+                        "Game root contains linked files; cannot capture clean baseline: "
+                        + ", ".join(baseline_data["skippedLinked"])
+                    )
+                write_baseline(self.state_dir, baseline_data)
                 baseline_captured = True
 
             backups_dir = self.state_dir / "backups"
@@ -1927,9 +2425,12 @@ class DeploymentEngine:
                     "state": "Deployed",
                     "placed": placed,
                     "hardlinks": placed - copies,
-                    "copies": copies,
-                    "fallback_copies": 0,
-                    "backups": len(plan["backups"]),
+                        "copies": copies,
+                        "fallback_copies": sum(
+                            1 for e in plan["entries"].values()
+                            if e.get("method") == "copy" and e.get("fallbackReason")
+                        ),
+                        "backups": len(plan["backups"]),
                     "generated": len(plan["generated"]),
                     "baselineCaptured": baseline_captured,
                     "baselineMissing": baseline_missing,
@@ -1976,7 +2477,8 @@ class DeploymentEngine:
                         "ignored": 0, "whitelisted": 0, "identity_conflicts": [],
                         "overwrite_conflicts": [], "retained_backups": [], "removed_dirs": 0,
                         "generated_removed": 0, "generated_saved": 0, "harvest_skipped": False,
-                        "captured_runtime": [], "runtime_replaced": []}
+                        "captured_runtime": [], "runtime_replaced": [],
+                        "protected_blocked": [], "protected_basegame_deletions": 0}
         data = self._load_deployment_data()
         if data is None:
             raise RuntimeError("No deployment manifest or journal found to restore.")
@@ -1990,7 +2492,19 @@ class DeploymentEngine:
                 self.game_root, self.overwrite_dir, self.state_dir,
                 self._harvest_filter(), self.log,
             )
-            result = restorer.execute(data)
+            result = restorer.execute(data, relink_after_capture=False)
+            result["runtimeCapture"] = result.get("captured_runtime", [])
+            try:
+                self._record_last_sweep({
+                    "state": "Clean", "captured": result.get("harvested", 0),
+                    "conflicts": result.get("overwrite_conflicts") or [],
+                    "failures": result.get("sweep_failures") or [],
+                    "blocked": result.get("protected_blocked") or [],
+                    "skipped": result.get("sweep_skipped"),
+                    "relink_after_capture": False,
+                }, load_baseline(self.state_dir))
+            except Exception:
+                pass
             self._cleanup_after_restore(result)
             result["state"] = "Clean"
             save_state(self.state_dir, {
@@ -2006,6 +2520,30 @@ class DeploymentEngine:
                 "gameRoot": str(self.game_root),
             })
             raise
+
+    def restore_preview(self):
+        """Read-only Restore plan with protected basegame deletion count."""
+        data = self._load_deployment_data()
+        if data is None:
+            return {
+                "state": "Clean",
+                "planned_remove": [],
+                "planned_restore": [],
+                "planned_capture": [],
+                "protected_blocked": [],
+                "protected_basegame_deletions": 0,
+                "overwrite_conflicts": [],
+                "identity_conflicts": [],
+                "sweep_skipped": "not-deployed",
+                "baselineStale": None,
+            }
+        restorer = RestoreEngine(
+            self.game_root, self.overwrite_dir, self.state_dir,
+            self._harvest_filter(), self.log,
+        )
+        result = restorer.preview(data)
+        result["state"] = load_state(self.state_dir).get("state", "Clean")
+        return result
 
     def restore(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)

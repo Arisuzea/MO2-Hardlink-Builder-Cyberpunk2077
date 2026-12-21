@@ -43,6 +43,9 @@ def _map_parts(parts):
     return tuple(parts), None
 
 
+_MUTABLE_EXTENSIONS = (".ini", ".cfg", ".toml", ".sqlite", ".sqlite3", ".db")
+
+
 def classify_mutable(rel_lower: str):
     if rel_lower.startswith("r6/storages/"):
         return "rcf_storage"
@@ -54,12 +57,14 @@ def classify_mutable(rel_lower: str):
         return "r6_cache"
     if rel_lower.endswith(".exe"):
         return "executables"
+    if rel_lower.endswith(_MUTABLE_EXTENSIONS):
+        return "config_state"
     return None
 
 
 def link_method_for_key(key: str) -> str:
-    """Copy mutable runtime state; hardlink immutable payload."""
-    return "copy" if classify_mutable(key) else "hardlink"
+    """Hardlink all mod-deployed files; OSError fallback copies live in _place_entry."""
+    return "hardlink"
 
 
 def map_relative(parts, file_name, harvest_filter):
