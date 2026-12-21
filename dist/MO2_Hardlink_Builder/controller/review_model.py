@@ -1,0 +1,313 @@
+"""Pure, Qt-free review table model, filtering, bulk actions, and footer math."""
+
+from .domains import DOMAINS, LOGS_EPHEMERAL, classify_row
+from .review_state import (
+    ACTION_LABELS,
+    MAPPED_LABEL,
+    STATUS_LABELS,
+    ReviewState,
+    choices_for,
+    effective_action,
+    is_blocked,
+)
+
+COLUMNS = ("File", "Domain", "State", "Owner", "Proof", "Action", "Consequence")
+ACTION_COLUMN = 5
+STATE_CHIPS = ("Drift", "New unmanaged", "Blocked", "Modified copy", "Deleted")
+
+
+def _backup_value(value):
+    if value in (True, "ok", "present", "verified"):
+        return "ok"
+    if value in ("corrupt", "sha-mismatch"):
+        return "corrupt"
+    return "missing"
+
+
+def _chips_for(row):
+    status = row.get("status")
+    chips = set()
+    if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+        chips.add("Drift")
+    if status == "new_unmanaged":
+        chips.add("New unmanaged")
+    if status in ("pending_mod_collision", "blocked", "protected") or is_blocked(row):
+        chips.add("Blocked")
+    if row.get("method") == "copy" and status in ("runtime_modified", "both_changed"):
+        chips.add("Modified copy")
+    if status in ("deleted_runtime", "srcdeleted"):
+        chips.add("Deleted")
+    return chips
+
+
+class ReviewTableData:
+    COLUMNS = COLUMNS
+    ACTION_COLUMN = ACTION_COLUMN
+    STATE_CHIPS = STATE_CHIPS
+
+    def __init__(self, rows, rules=None):
+        from . import ui_format
+        from .external_rules import apply_rules
+
+        if rules:
+            raw = apply_rules(list(rows or []), list(rules))
+        else:
+            raw = []
+            for item in rows or []:
+                row = dict(item)
+                row.setdefault("matchedRule", item.get("matchedRule"))
+                row.setdefault("ruleDefaultAction", item.get("ruleDefaultAction"))
+                row.setdefault("legacyKeepMapped", bool(item.get("legacyKeepMapped")))
+                raw.append(row)
+        normalized = []
+        for item in raw:
+            row = dict(item)
+            info = classify_row(row)
+            method = str(row.get("method") or "").lower()
+            if not method:
+                mutable = row.get("mutableRule") or row.get("mutableClass")
+                method = "copy" if mutable else "hardlink"
+            backup = _backup_value(row.get("backup"))
+            row.update({
+                "domain": row.get("domain") or info["domain"],
+                "frameworkTag": row.get("frameworkTag") or info["frameworkTag"],
+                "baseline": bool(row.get("baseline")) or bool(info["baseline"]),
+                "method": method,
+                "backup": backup,
+                "owner": row.get("owner") or row.get("mod") or "Unmanaged",
+            })
+            if not row.get("proof"):
+                row["proof"] = ui_format.proof_token(row)
+            if not row.get("tooltip"):
+                row["tooltip"] = ui_format.row_tooltip(row)
+            normalized.append(row)
+        self.rows = normalized
+        self.state = ReviewState(self.rows)
+
+    def row_count(self):
+        return len(self.rows)
+
+    def column_count(self):
+        return len(self.COLUMNS)
+
+    def header(self, column):
+        if 0 <= column < len(self.COLUMNS):
+            return self.COLUMNS[column]
+        return ""
+
+    def row_by_key(self, key):
+        key = str(key)
+        for row in self.rows:
+            if str(row.get("key")) == key:
+                return row
+        return None
+
+    def row_for_index(self, index):
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
+        return None
+
+    def action(self, row):
+        key = str(row.get("key"))
+        if not choices_for(row):
+            return None
+        return self.state.resolutions.get(key)
+
+    def action_label(self, row):
+        action = self.action(row)
+        if action is None:
+            return "Blocked" if is_blocked(row) else "Unresolved"
+        return ACTION_LABELS.get(action, str(action))
+
+    def consequence(self, row):
+        note = f"Legacy rule: {MAPPED_LABEL}; " if row.get("legacyKeepMapped") else ""
+        base = self._consequence_text(row)
+        return note + base
+
+    def _consequence_text(self, row):
+        status = row.get("status")
+        action = effective_action(row, self.action(row))
+        if is_blocked(row):
+            return "Deploy/Restore will not move or delete this file"
+        if status == "new_unmanaged":
+            if action == "move_overwrite":
+                return "Capture to overwrite and link when appropriate"
+            if action == "ignore":
+                return "Leave unmanaged and hide from this review"
+            if action == "delete":
+                return "Delete after confirmation; basegame files are refused"
+        if status == "pending_mod_collision":
+            return "Enabled mod owns this path; Redeploy before capture"
+        if status == "deleted_runtime":
+            if action == "reuse":
+                return "Redeploy will restore the staged file"
+            if action == "keep":
+                return "Keep the runtime deletion; staged copy moves to reports"
+        if status in ("refchange", "both_changed"):
+            if action == "overwrite":
+                return "Redeploy overwrites staging, backs up staging, and relinks the game file"
+            if action == "reuse":
+                return "Redeploy backs up the replaced game file and relinks staging"
+        if status == "srcdeleted":
+            if action == "move_overwrite":
+                return "Move deployed game copy to overwrite and release the entry"
+            if action == "delete":
+                return "Delete game copy; refused for unbacked baseline files"
+        if action == "overwrite":
+            return "Redeploy will overwrite staging and back up the replaced file"
+        if action == "reuse":
+            return "Redeploy will restore staging and back up the game copy"
+        if row.get("baseline") and row.get("backup") == "missing":
+            return "Restore will refuse: baseline file has no verified backup"
+        return "Redeploy will apply the selected action"
+
+    def cell(self, row_index, column):
+        row = self.row_for_index(row_index)
+        if row is None:
+            return ""
+        if column == 0:
+            return str(row.get("path") or row.get("key") or "")
+        if column == 1:
+            return str(row.get("domain") or "")
+        if column == 2:
+            return STATUS_LABELS.get(str(row.get("status")), str(row.get("status") or ""))
+        if column == 3:
+            return str(row.get("owner") or row.get("mod") or "Unmanaged")
+        if column == 4:
+            return str(row.get("proof") or "")
+        if column == 5:
+            return self.action_label(row)
+        if column == 6:
+            return self.consequence(row)
+        return ""
+
+    def tooltip(self, row_index):
+        row = self.row_for_index(row_index)
+        if row is None:
+            return ""
+        return str(row.get("tooltip") or "")
+
+    def action_choices(self, row_index):
+        row = self.row_for_index(row_index)
+        return choices_for(row) if row is not None else ()
+
+    def set_action(self, row_index, action):
+        row = self.row_for_index(row_index)
+        if row is None:
+            return False
+        return self.state.click(str(row.get("key")), action)
+
+    def set_action_by_key(self, key, action):
+        return self.state.click(str(key), action)
+
+    def row_matches(self, row_index, domains=None, states=None, search="", show_logs=False):
+        row = self.row_for_index(row_index)
+        if row is None:
+            return False
+        active_domains = set(domains) if domains is not None else set(DOMAINS)
+        if not show_logs:
+            active_domains.discard(LOGS_EPHEMERAL)
+        if row.get("domain") not in active_domains:
+            return False
+        if states:
+            wanted = set(states)
+            if not (wanted & _chips_for(row)):
+                return False
+        needle = str(search or "").strip().casefold()
+        if needle:
+            haystack = " ".join((
+                str(row.get("path") or ""), str(row.get("key") or ""),
+                str(row.get("domain") or ""), str(row.get("owner") or ""),
+                str(row.get("status") or ""), str(row.get("proof") or ""),
+            )).casefold()
+            if needle not in haystack:
+                return False
+        return True
+
+    def filtered_indices(self, domains=None, states=None, search="", show_logs=False,
+                         sort_column=None, descending=False):
+        indices = [
+            index for index in range(len(self.rows))
+            if self.row_matches(index, domains, states, search, show_logs)
+        ]
+        if sort_column is not None:
+            indices.sort(key=lambda idx: (self.cell(idx, sort_column).casefold(), idx),
+                         reverse=bool(descending))
+        return indices
+
+    def scope_indices(self, scope, selected=None, visible=None):
+        if scope == "selected":
+            return [idx for idx in (selected or []) if 0 <= idx < len(self.rows)]
+        if scope == "visible":
+            return list(visible or [])
+        return list(range(len(self.rows)))
+
+    def apply_bulk(self, indices, action):
+        changed = 0
+        for idx in indices or []:
+            if self.set_action(idx, action):
+                changed += 1
+        return changed
+
+    def domain_counts(self, indices=None):
+        counts = {domain: 0 for domain in DOMAINS}
+        source = range(len(self.rows)) if indices is None else indices
+        for idx in source:
+            row = self.row_for_index(idx)
+            if row is None:
+                continue
+            domain = row.get("domain")
+            if domain in counts:
+                counts[domain] += 1
+        return counts
+
+    def summary_counts(self, indices=None):
+        source = [self.row_for_index(idx) for idx in (range(len(self.rows)) if indices is None else indices)]
+        rows = [row for row in source if row is not None]
+        counts = {
+            "overwrite": 0, "reuse": 0, "keep_deleted": 0,
+            "move_overwrite": 0, "ignore": 0, "delete": 0,
+            "blocked": len(self.state.blocked_keys()),
+            "unresolved": len(self.state.unresolved_keys()),
+            "links": 0, "copies": 0, "backups": 0,
+            "protected_basegame_deletions": 0,
+        }
+        for row in rows:
+            action = effective_action(row, self.state.resolutions.get(str(row.get("key"))))
+            if action == "overwrite":
+                counts["overwrite"] += 1
+            elif action == "reuse":
+                counts["reuse"] += 1
+            elif action == "keep":
+                counts["keep_deleted"] += 1
+            elif action == "move_overwrite":
+                counts["move_overwrite"] += 1
+            elif action == "ignore":
+                counts["ignore"] += 1
+            elif action == "delete":
+                counts["delete"] += 1
+            if row.get("method") == "copy":
+                counts["copies"] += 1
+            else:
+                counts["links"] += 1
+            if row.get("baseline") and row.get("backup") != "ok":
+                counts["backups"] += 1
+            if row.get("baseline") and action == "delete":
+                counts["protected_basegame_deletions"] += 1
+        return counts
+
+    def footer_text(self, indices=None):
+        counts = self.summary_counts(indices)
+        return (
+            f"Plan: {counts['overwrite']} overwrite, {counts['reuse']} reuse, "
+            f"{counts['keep_deleted']} keep deleted, {counts['move_overwrite']} new to overwrite, "
+            f"{counts['ignore']} ignored, {counts['blocked']} blocked. "
+            f"Links {counts['links']}, copies {counts['copies']}, backups {counts['backups']}. "
+            f"Protected basegame deletions: {counts['protected_basegame_deletions']}."
+        )
+
+    @property
+    def apply_enabled(self):
+        if not self.state.can_apply:
+            return False
+        return self.summary_counts()["protected_basegame_deletions"] == 0

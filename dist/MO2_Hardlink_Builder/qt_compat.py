@@ -7,9 +7,13 @@ try:
         QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
         QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
         QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
-        QScrollArea,
+        QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
+        QAbstractItemView,
     )
-    from PySide6.QtCore import Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
+    from PySide6.QtCore import (
+        Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
+        QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+    )
     from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
     QT_NAME = "PySide6"
 except ImportError:
@@ -20,9 +24,13 @@ except ImportError:
             QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
-            QScrollArea,
+            QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
+            QAbstractItemView,
         )
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
+        from PyQt6.QtCore import (
+            Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
+            QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+        )
         from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
         QT_NAME = "PyQt6"
     except ImportError:
@@ -32,9 +40,13 @@ except ImportError:
             QMessageBox, QCheckBox, QProgressBar, QProgressDialog, QComboBox,
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
-            QAction, QScrollArea,
+            QAction, QScrollArea, QTableView, QSplitter, QStyledItemDelegate,
+            QHeaderView, QAbstractItemView,
         )
-        from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer
+        from PyQt5.QtCore import (
+            Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
+            QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+        )
         from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon
         QT_NAME = "PyQt5"
 
@@ -50,6 +62,28 @@ TOOL_BUTTON_TEXT_BESIDE_ICON = getattr(
 _TOOL_BUTTON_POPUP = getattr(QToolButton, "ToolButtonPopupMode", QToolButton)
 TOOL_BUTTON_MENU_BUTTON_POPUP = getattr(_TOOL_BUTTON_POPUP, "MenuButtonPopup")
 WINDOW_FLAG_CLOSE = getattr(getattr(Qt, "WindowType", Qt), "WindowCloseButtonHint")
+_ITEM_DATA_ROLE = getattr(Qt, "ItemDataRole", Qt)
+DISPLAY_ROLE = getattr(_ITEM_DATA_ROLE, "DisplayRole")
+EDIT_ROLE = getattr(_ITEM_DATA_ROLE, "EditRole")
+TOOLTIP_ROLE = getattr(_ITEM_DATA_ROLE, "ToolTipRole")
+DECORATION_ROLE = getattr(_ITEM_DATA_ROLE, "DecorationRole")
+USER_ROLE = getattr(_ITEM_DATA_ROLE, "UserRole")
+_ORIENTATION = getattr(Qt, "Orientation", Qt)
+HORIZONTAL = getattr(_ORIENTATION, "Horizontal")
+_SELECTION_BEHAVIOR = getattr(QAbstractItemView, "SelectionBehavior", QAbstractItemView)
+SELECT_ROWS = getattr(_SELECTION_BEHAVIOR, "SelectRows")
+_SELECTION_MODE = getattr(QAbstractItemView, "SelectionMode", QAbstractItemView)
+EXTENDED_SELECTION = getattr(_SELECTION_MODE, "ExtendedSelection")
+_SORT_ORDER = getattr(Qt, "SortOrder", Qt)
+ASCENDING_ORDER = getattr(_SORT_ORDER, "AscendingOrder")
+DESCENDING_ORDER = getattr(_SORT_ORDER, "DescendingOrder")
+_FORM_GROWTH = getattr(QFormLayout, "FieldGrowthPolicy", QFormLayout)
+FORM_ALL_NON_FIXED = getattr(_FORM_GROWTH, "AllNonFixedFieldsGrow", None)
+_FORM_WRAP = getattr(QFormLayout, "RowWrapPolicy", QFormLayout)
+FORM_DONT_WRAP = getattr(_FORM_WRAP, "DontWrapRows", None)
+_SIZE_POLICY = getattr(QSizePolicy, "Policy", QSizePolicy)
+SIZE_POLICY_EXPANDING = getattr(_SIZE_POLICY, "Expanding")
+SIZE_POLICY_MINIMUM_EXPANDING = getattr(_SIZE_POLICY, "MinimumExpanding")
 
 __all__ = [
     "QT_NAME", "QDialog", "QVBoxLayout", "QHBoxLayout", "QFormLayout", "QGridLayout",
@@ -57,9 +91,14 @@ __all__ = [
     "QMessageBox", "QCheckBox", "QProgressBar", "QProgressDialog", "QComboBox",
     "QSpinBox", "QTabWidget", "QWidget", "QListWidget", "QListWidgetItem",
     "QTextBrowser", "QToolBar", "QToolButton", "QMenu", "QSizePolicy", "QStyle", "QScrollArea",
+    "QTableView", "QSplitter", "QStyledItemDelegate", "QHeaderView", "QAbstractItemView",
     "Qt", "QThread", "pyqtSignal", "QObject", "QWaitCondition", "QMutex", "QTimer",
+    "QAbstractTableModel", "QSortFilterProxyModel", "QModelIndex", "QSettings",
     "QDragEnterEvent", "QDropEvent", "QIcon", "QAction",
     "ALIGN_RIGHT", "ALIGN_LEFT", "ALIGN_TOP", "TEXT_SELECTABLE_BY_MOUSE",
     "WINDOW_MODAL", "TOOL_BUTTON_TEXT_BESIDE_ICON", "TOOL_BUTTON_MENU_BUTTON_POPUP",
-    "WINDOW_FLAG_CLOSE",
+    "WINDOW_FLAG_CLOSE", "DISPLAY_ROLE", "EDIT_ROLE", "TOOLTIP_ROLE", "DECORATION_ROLE",
+    "USER_ROLE", "HORIZONTAL", "SELECT_ROWS", "EXTENDED_SELECTION", "ASCENDING_ORDER",
+    "DESCENDING_ORDER", "FORM_ALL_NON_FIXED", "FORM_DONT_WRAP",
+    "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
 ]

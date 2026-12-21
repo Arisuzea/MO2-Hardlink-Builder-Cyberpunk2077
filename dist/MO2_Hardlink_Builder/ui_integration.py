@@ -32,7 +32,7 @@ from .controller.ui_dialogs import (
     ExternalRulesDialog,
     HarvestFilterDialog,
     PreviewDialog,
-    ResultDialog,
+    ReviewDialog,
     TextReportDialog,
     standard_icon,
 )
@@ -43,6 +43,7 @@ from .controller.ui_format import (
     build_report_payload,
     build_restore_preview,
     build_result_summary,
+    build_status_strip,
     build_toolbar_state,
     clean_error_message,
     format_report_payload,
@@ -114,6 +115,12 @@ class HardlinkController:
         self._menu = None
         self._actions: Dict[str, QAction] = {}
         self._status_label = None
+        self._review_button = None
+        self._restore_action_button = None
+        self._last_operation = None
+        self._drift_count = 0
+        self._new_count = 0
+        self._blocked_count = 0
         self._busy = False
         self._progress = None
         self._active_operation = None
@@ -139,7 +146,9 @@ class HardlinkController:
         self._game_poll_timer.timeout.connect(self._on_game_poll)
         self._sweep_worker = None
         self._tool_session_active = False
+        self._startup_sweep_done = False
         self._toolbar_state = build_toolbar_state("Clean", "", self._game_root, 0)
+        self._status_strip = build_status_strip("Clean", "", self._game_root, 0)
 
     # ---------- context and state ----------
 
@@ -236,6 +245,7 @@ class HardlinkController:
         self._toolbar_installed = bool(installed)
         set_toolbar_active(self._toolbar_installed)
         self._apply_toolbar_state()
+        QTimer.singleShot(600, self._run_startup_sweep)
         return self._toolbar_installed
 
     def _install_status_bar(self, main_window) -> None:
@@ -249,8 +259,33 @@ class HardlinkController:
                 existing.setObjectName(STATUS_LABEL_NAME)
                 bar.addPermanentWidget(existing)
             self._status_label = existing
+            review = bar.findChild(QToolButton, "cyberpunkHardlinkReviewButton")
+            if review is None:
+                review = QToolButton(bar)
+                review.setObjectName("cyberpunkHardlinkReviewButton")
+                review.setAutoRaise(True)
+                review.setText("Review")
+                review.clicked.connect(self._on_status_review_clicked)
+                bar.addPermanentWidget(review)
+            self._review_button = review
+            restore = bar.findChild(QToolButton, "cyberpunkHardlinkRestoreActionButton")
+            if restore is None:
+                restore = QToolButton(bar)
+                restore.setObjectName("cyberpunkHardlinkRestoreActionButton")
+                restore.setAutoRaise(True)
+                restore.clicked.connect(self._on_status_restore_action_clicked)
+                bar.addPermanentWidget(restore)
+            self._restore_action_button = restore
         except Exception:
             self._status_label = None
+            self._review_button = None
+            self._restore_action_button = None
+
+    def _on_status_review_clicked(self) -> None:
+        self.open_review()
+
+    def _on_status_restore_action_clicked(self) -> None:
+        self.open_restore_preview()
 
     def _find_toolbar(self, main_window):
         toolbar = main_window.findChild(QToolBar, "toolBar")
@@ -354,7 +389,25 @@ class HardlinkController:
         self._state = state
         self._deployed_count = count
         self._baseline_warning = self._compute_baseline_warning(state_dir, game_root, state)
-        self._toolbar_state = build_toolbar_state(state, profile_name, game_root, count, self._pending_count)
+        counts = {"drift": 0, "new": 0, "blocked": 0}
+        if state in ("Deployed", "Dirty"):
+            try:
+                counts = build_engine(self.organizer).indicator_counts()
+            except Exception:
+                counts = {"drift": 0, "new": 0, "blocked": 0}
+        self._drift_count = int(counts.get("drift", 0) or 0)
+        self._new_count = int(counts.get("new", 0) or 0)
+        self._blocked_count = int(counts.get("blocked", 0) or 0)
+        self._toolbar_state = build_toolbar_state(
+            state, profile_name, game_root, count, self._pending_count,
+            self._drift_count, self._new_count, self._blocked_count,
+            self._baseline_warning,
+        )
+        self._status_strip = build_status_strip(
+            state, profile_name, game_root, count, self._pending_count,
+            self._drift_count, self._new_count, self._blocked_count,
+            self._baseline_warning, last_operation=self._last_operation,
+        )
         self._apply_toolbar_state()
 
     def _compute_baseline_warning(self, state_dir: Path, game_root: Path, state: str) -> str:
@@ -397,30 +450,89 @@ class HardlinkController:
             enabled = not self._busy
             if key == "launch":
                 enabled = enabled and model.launch_enabled
+            if key == "refresh_baseline":
+                enabled = enabled and model.state == "Clean"
             action.setEnabled(enabled)
 
         if self._status_label is not None:
             if self._busy:
-                self._status_label.setText("Hardlink: Working")
+                self._status_label.setText("Cyberpunk 2077: Working")
             else:
-                text = model.status_text
-                if self._baseline_warning and text == model.status_text:
-                    text = f"Hardlink: {self._baseline_warning}"
-                self._status_label.setText(text)
+                self._status_label.setText(self._status_strip.pill_text)
+                self._status_label.setToolTip(self._status_strip.pill_tooltip)
+        if self._review_button is not None:
+            self._review_button.setText(self._status_strip.review_label)
+            self._review_button.setVisible(bool(self._status_strip.review_visible))
+            self._review_button.setEnabled(not self._busy and bool(self._status_strip.review_visible))
+            self._review_button.setToolTip(
+                f"{self._status_strip.review_count} actionable drift, new, or blocked file(s). Open review."
+            )
+        if self._restore_action_button is not None:
+            label = self._status_strip.restore_action_label
+            self._restore_action_button.setText(label or "")
+            self._restore_action_button.setVisible(bool(label))
+            self._restore_action_button.setEnabled(not self._busy and bool(label))
+            if label:
+                self._restore_action_button.setToolTip(
+                    "Open Restore Review. No files are deleted until you confirm."
+                )
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
         if busy:
             self._apply_toolbar_state()
             if self._status_label is not None:
-                self._status_label.setText("Hardlink: Working")
+                self._status_label.setText("Cyberpunk 2077: Working")
         else:
             self.refresh()
 
     def notify_tool_session(self, running: bool) -> None:
         self._tool_session_active = bool(running)
+        try:
+            engine = build_engine(self.organizer)
+            if running:
+                engine.begin_run_session("mo2")
+            else:
+                engine.mark_run_session_exited()
+        except Exception:
+            pass
         if not running:
             self._schedule_exit_sweep()
+
+    def _run_startup_sweep(self) -> None:
+        if self._startup_sweep_done or self._sweep_worker is not None:
+            return
+        if self._busy:
+            QTimer.singleShot(1000, self._run_startup_sweep)
+            return
+        context = self._current_context()
+        if context is None or context.state not in ("Deployed", "Dirty"):
+            self._startup_sweep_done = True
+            return
+        if self._game_pid and pid_running(self._game_pid):
+            QTimer.singleShot(2000, self._run_startup_sweep)
+            return
+        try:
+            engine = build_engine(self.organizer)
+        except Exception:
+            self._startup_sweep_done = True
+            return
+        self._startup_sweep_done = True
+        self._busy = True
+        self._apply_toolbar_state()
+        worker = OperationWorker(lambda: engine.recover_startup_sweep())
+        self._sweep_worker = worker
+        worker.done.connect(self._on_startup_sweep_done)
+        worker.start()
+
+    def _on_startup_sweep_done(self, success: bool, message: str, result) -> None:
+        self._sweep_worker = None
+        self._busy = False
+        if isinstance(result, dict) and result.get("skipped") == "process-running":
+            self._startup_sweep_done = False
+            QTimer.singleShot(2000, self._run_startup_sweep)
+        else:
+            self._handle_sweep_result(success, message, result)
 
     def _on_game_poll(self) -> None:
         if not self._game_pid:
@@ -433,6 +545,10 @@ class HardlinkController:
             pass
         self._game_pid = None
         self._game_poll_timer.stop()
+        try:
+            build_engine(self.organizer).mark_run_session_exited()
+        except Exception:
+            pass
         self._schedule_exit_sweep()
 
     def _schedule_exit_sweep(self) -> None:
@@ -467,6 +583,9 @@ class HardlinkController:
     def _on_exit_sweep_done(self, success: bool, message: str, result) -> None:
         self._sweep_worker = None
         self._busy = False
+        self._handle_sweep_result(success, message, result)
+
+    def _handle_sweep_result(self, success: bool, message: str, result) -> None:
         if success and isinstance(result, dict):
             skipped = result.get("skipped")
             if skipped == "baseline-stale":
@@ -490,9 +609,15 @@ class HardlinkController:
                     f"Captured {result['captured']} runtime file(s); {len(result['conflicts'])} conflict(s) in reports.",
                     10000,
                 )
-            elif result.get("captured"):
+            elif result.get("pendingModCollisions"):
                 self._status_message(
-                    f"Captured {result['captured']} runtime file(s) to Overwrite.", 8000
+                    f"{len(result['pendingModCollisions'])} runtime file(s) collide with enabled mods and were not moved.",
+                    10000,
+                )
+            elif result.get("captured") or result.get("overwriteSynced"):
+                self._status_message(
+                    f"Captured {result.get('captured', 0)} runtime file(s) to Overwrite.",
+                    8000,
                 )
 
     def open_refresh_baseline(self) -> None:
@@ -510,7 +635,12 @@ class HardlinkController:
                 "Restore the deployment first. The clean baseline can only be captured while the game folder is clean.",
             )
             return
-        question = "Capture the current game folder as the clean baseline?"
+        question = (
+            "Capture the current game folder as the clean baseline?\n\n"
+            "Before refreshing, confirm r6/storages/RedscriptConfigFramework/combatevolved.cached.json "
+            "and red4ext/plugins/redscope/redscope-internal.log.1 (and their runtime folders) are "
+            "absent or excluded so they are not re-captured."
+        )
         try:
             buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             yes = QMessageBox.StandardButton.Yes
@@ -602,6 +732,14 @@ class HardlinkController:
             self._toolbar_state = build_toolbar_state(
                 self._state, self._profile_name, self._game_root,
                 self._deployed_count, self._pending_count,
+                self._drift_count, self._new_count, self._blocked_count,
+                self._baseline_warning,
+            )
+            self._status_strip = build_status_strip(
+                self._state, self._profile_name, self._game_root,
+                self._deployed_count, self._pending_count,
+                self._drift_count, self._new_count, self._blocked_count,
+                self._baseline_warning, last_operation=self._last_operation,
             )
             self._apply_toolbar_state()
 
@@ -738,7 +876,7 @@ class HardlinkController:
             context=context,
         )
 
-    def _start_reconcile_review(self) -> None:
+    def open_review(self) -> None:
         if self._busy:
             return
         context = self._current_context()
@@ -753,7 +891,10 @@ class HardlinkController:
             model = build_reconcile_preview(
                 plan, context.profile_name, context.game_root, context.state, rules
             )
-            dialog = PreviewDialog(model, self.main_window)
+            if not model.review or not model.review.rows:
+                self._status_message("No actionable drift or new files to review.", 5000)
+                return
+            dialog = ReviewDialog(model, self.main_window, profile_key=context.profile_name)
             dialog.exec()
             if dialog.choice != "confirm":
                 return
@@ -766,6 +907,9 @@ class HardlinkController:
             BusyProgressTracker("Scanning deployment changes"),
             on_success=done,
         )
+
+    def _start_reconcile_review(self) -> None:
+        self.open_review()
 
     def _start_reconcile(self, resolutions=None) -> None:
         if self._busy:
@@ -873,6 +1017,12 @@ class HardlinkController:
                     self._pending_count = len(result.get("conflicts") or [])
                 else:
                     self._pending_count = 0
+                if operation == "deploy":
+                    self._last_operation = "deploy_clean" if context.state == "Clean" else "deploy"
+                elif operation == "reconcile":
+                    self._last_operation = "reconcile"
+                elif operation == "restore":
+                    self._last_operation = "restore"
             state_after = ""
             try:
                 state_after, _ = self._read_state(context.state_dir)
@@ -898,12 +1048,12 @@ class HardlinkController:
                     context.state,
                     state_after,
                 )
-                dialog = ResultDialog(
-                    model,
-                    self.main_window,
-                    open_state_callback=self.open_state_folder,
-                )
-                dialog.exec()
+                actionable = self._drift_count + self._new_count + self._blocked_count
+                if actionable > 0:
+                    self.open_review()
+                else:
+                    parts = ", ".join(f"{key}: {value}" for key, value in model.rows[:5])
+                    self._status_message(f"{model.title}: {parts}", 9000)
             else:
                 title = "Redeploy" if operation == "reconcile" else operation.title()
                 QMessageBox.critical(
@@ -1006,6 +1156,10 @@ class HardlinkController:
         try:
             settings = read_game_settings(self.organizer)
             pid = launch_game(self.organizer, settings)
+            try:
+                build_engine(self.organizer).begin_run_session("direct", pid=pid)
+            except Exception:
+                pass
             self._game_pid = pid
             self._game_poll_timer.start()
             self._status_message("Launched Cyberpunk 2077 directly.")
