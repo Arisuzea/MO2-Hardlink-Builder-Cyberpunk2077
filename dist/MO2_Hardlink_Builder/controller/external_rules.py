@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 
 RULES_FILE = "external_rules.json"
-STATUSES = ("runtime_modified", "both_changed", "deleted_runtime")
-ACTIONS = ("overwrite", "reuse", "keep")
+STATUSES = ("runtime_modified", "refchange", "both_changed", "deleted_runtime", "srcdeleted")
+ACTIONS = ("overwrite", "reuse", "keep", "move_overwrite", "delete")
 
 
 def _normalize_rule(rule):
@@ -17,16 +17,23 @@ def _normalize_rule(rule):
     pattern = str(rule.get("pattern", "")).strip()
     if status not in STATUSES or action not in ACTIONS or not pattern:
         return None
-    if status == "deleted_runtime" and action == "overwrite":
+    if status == "deleted_runtime" and action in ("overwrite", "move_overwrite", "delete"):
         return None
-    if status != "deleted_runtime" and action == "keep":
+    if status == "srcdeleted" and action in ("overwrite", "reuse", "keep"):
+        return None
+    legacy_mapped = False
+    if status in ("runtime_modified", "refchange", "both_changed") and action == "keep":
         action = "overwrite"
-    return {
+        legacy_mapped = True
+    normalized = {
         "status": status,
         "action": action,
         "pattern": pattern,
         "label": str(rule.get("label") or "").strip(),
     }
+    if legacy_mapped:
+        normalized["legacyKeepMapped"] = True
+    return normalized
 
 
 def load_rules(path) -> list:
@@ -109,10 +116,12 @@ def apply_rules(rows, rules) -> list:
         item = dict(row)
         item["matchedRule"] = None
         item["ruleDefaultAction"] = None
+        item["legacyKeepMapped"] = False
         for rule in rules or []:
             if rule_matches(rule, item):
                 item["matchedRule"] = rule_label(rule)
                 item["ruleDefaultAction"] = rule["action"]
+                item["legacyKeepMapped"] = bool(rule.get("legacyKeepMapped"))
                 break
         result.append(item)
     return result

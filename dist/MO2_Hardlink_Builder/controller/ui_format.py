@@ -4,6 +4,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .domains import (
+    DOMAINS,
+    FRAMEWORKS_PLUGINS,
+    LOAD_ORDER_REGISTRY,
+    LOGS_EPHEMERAL,
+    PROTECTED_BASEGAME,
+    USER_CONFIGS,
+    classify_row,
+    domain_for_path,
+)
 from .external_rules import apply_rules
 
 
@@ -64,6 +74,8 @@ class PreviewModel:
     can_confirm: bool
     mode: str
     review: Optional["ExternalReviewModel"] = None
+    badges: Tuple["DomainBadge", ...] = ()
+    footer: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,32 @@ class ExternalRowModel:
     in_mod_folder: bool
     matched_rule: Optional[str] = None
     default_action: Optional[str] = None
+    domain: str = FRAMEWORKS_PLUGINS
+    framework_tag: Optional[str] = None
+    proof: str = ""
+    tooltip: str = ""
+    baseline: bool = False
+    backup: str = "missing"
+    method: str = "hardlink"
+    st_ino: Optional[int] = None
+    st_dev: Optional[int] = None
+    st_nlink: Optional[int] = None
+    sha256: Optional[str] = None
+    mutable_rule: Optional[str] = None
+    source: str = ""
+    owner: str = ""
+    legacy_keep_mapped: bool = False
+    blocked: bool = False
+    ephemeral: bool = False
+
+
+@dataclass(frozen=True)
+class DomainBadge:
+    domain: str
+    text: str
+    count: int
+    blocked: bool
+    tooltip: str
 
 
 @dataclass(frozen=True)
@@ -99,6 +137,18 @@ class ExternalReviewModel:
     rows: Tuple[ExternalRowModel, ...]
     groups: Tuple[ExternalGroupModel, ...]
     title: str = "External Changes"
+
+
+@dataclass(frozen=True)
+class StatusStripState:
+    pill_text: str
+    pill_tooltip: str
+    review_visible: bool
+    review_label: str
+    restore_action_label: Optional[str]
+    warning: bool
+    review_count: int
+    badges: Tuple[DomainBadge, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,6 +170,9 @@ class ToolbarState:
     warning: bool
     launch_enabled: bool
     redeploy_enabled: bool = False
+    review_count: int = 0
+    review_visible: bool = False
+    restore_action_label: Optional[str] = None
 
 
 def format_int(value: Any) -> str:
@@ -170,6 +223,195 @@ def _safe_list(value: Any) -> List[Any]:
 
 def _safe_dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _row_value(row: Any, key: str, default=None):
+    if isinstance(row, dict):
+        return row.get(key, default)
+    return getattr(row, key, default)
+
+
+def _backup_state(row: Any) -> str:
+    backup = _row_value(row, "backup", None)
+    if backup in (True, "ok", "present", "verified"):
+        return "present (sha ok)"
+    if backup in ("corrupt", "sha-mismatch"):
+        return "corrupt"
+    if isinstance(backup, str) and backup.startswith("present"):
+        return backup
+    return "missing"
+
+
+def proof_tokens(row: Any) -> List[str]:
+    status = str(_row_value(row, "status", "") or "")
+    path = str(_row_value(row, "path", _row_value(row, "key", "")) or "").replace("\\", "/").lower()
+    if path.endswith("archive/pc/mod/modlist.txt"):
+        return ["GEN · modlist"]
+    if status == "new_unmanaged":
+        return ["NEW · untracked"]
+    if status == "deleted_runtime":
+        return ["DEL · missing"]
+    if status == "srcdeleted":
+        return ["SRC · missing"]
+    tokens: List[str] = []
+    method = str(_row_value(row, "method", "") or "").lower()
+    if not method:
+        method = "copy" if _row_value(row, "mutable_rule") or _row_value(row, "mutableRule") else "hardlink"
+    baseline = bool(_row_value(row, "baseline", False))
+    backup_desc = _backup_state(row)
+    if baseline and backup_desc == "missing":
+        tokens.append("RO · no backup")
+    modified_flag = _row_value(row, "modified", None)
+    if modified_flag is None:
+        modified = status in ("runtime_modified", "both_changed")
+    else:
+        modified = bool(modified_flag)
+    if method == "copy":
+        if (_row_value(row, "fallbackReason", None) or _row_value(row, "fallbackReason", None)
+                or _row_value(row, "fallback", False)):
+            tokens.append("CP · fallback")
+        else:
+            tokens.append("CP · modified" if modified else "CP · SHA ok")
+        if _row_value(row, "mutable_rule") or _row_value(row, "mutableRule") or _row_value(row, "mutable_class"):
+            tokens.append("MUT · copy")
+    else:
+        if status in ("refchange", "both_changed") or bool(_row_value(row, "broken", False)):
+            tokens.append("HL · broken")
+        else:
+            nlink = _row_value(row, "st_nlink", None)
+            if nlink is None:
+                nlink = _row_value(row, "nlinkAfterDeploy", _row_value(row, "nlink", 1))
+            try:
+                nlink = int(nlink)
+            except (TypeError, ValueError):
+                nlink = 1
+            tokens.append("HL · orphaned" if nlink == 1 else f"HL · nlink {nlink}")
+    if backup_desc.startswith("present"):
+        tokens.append("BK · ok")
+    return tokens
+
+
+def proof_token(row: Any) -> str:
+    return " | ".join(proof_tokens(row))
+
+
+def row_tooltip(row: Any) -> str:
+    from .review_state import ACTION_LABELS, STATUS_LABELS, default_action
+
+    info = classify_row(row) if isinstance(row, dict) else {
+        "domain": _row_value(row, "domain", FRAMEWORKS_PLUGINS),
+        "frameworkTag": _row_value(row, "framework_tag", _row_value(row, "frameworkTag")),
+        "baseline": bool(_row_value(row, "baseline", False)),
+    }
+    status = str(_row_value(row, "status", "") or "")
+    status_label = STATUS_LABELS.get(status, status)
+    path = str(_row_value(row, "path", _row_value(row, "key", "")) or "")
+    owner = str(_row_value(row, "owner", _row_value(row, "mod", "Unmanaged")) or "Unmanaged")
+    baseline = bool(info.get("baseline"))
+    backup_desc = _backup_state(row)
+    method = str(_row_value(row, "method", "hardlink") or "hardlink")
+    st_ino = _row_value(row, "st_ino", _row_value(row, "inode", "unknown"))
+    st_dev = _row_value(row, "st_dev", _row_value(row, "dev", "unknown"))
+    st_nlink = _row_value(row, "st_nlink", _row_value(row, "nlinkAfterDeploy", "unknown"))
+    rule = _row_value(row, "mutable_rule", _row_value(row, "mutableRule")) or "none"
+    source = _row_value(row, "source", _row_value(row, "stagingPath", _row_value(row, "staging_path", ""))) or "unknown"
+    default = default_action({
+        "status": status,
+        "domain": info.get("domain"),
+        "baseline": baseline,
+        "backup": _row_value(row, "backup", "missing"),
+        "blocked": bool(_row_value(row, "blocked", False)),
+    })
+    label = ACTION_LABELS.get(default, "Blocked") if default else "Blocked (no default action)"
+    if status == "new_unmanaged":
+        next_text = f"{label}: new runtime file moves to overwrite/ without touching basegame files."
+    elif status == "deleted_runtime":
+        next_text = f"{label}: Restore or Redeploy will keep the runtime deletion."
+    elif status == "srcdeleted":
+        next_text = f"{label}: staging source is missing; move the game copy to overwrite or delete only with a verified backup."
+    elif status in ("refchange", "both_changed"):
+        next_text = f"{label}: game target diverged from the manifest; Overwrite copies the game file over staging, backs up staging, and relinks."
+    elif baseline and backup_desc == "missing":
+        next_text = "Restore will refuse to unlink this baseline file because no verified backup exists."
+    elif status in ("pending_mod_collision", "blocked", "protected"):
+        next_text = "Redeploy or Restore will not move or delete this file until the block is resolved."
+    else:
+        next_text = f"{label}: Redeploy will apply the selected action and back up the replaced file."
+    what = f"{status_label} ({status or 'unknown'})"
+    lines = [
+        f"Path: {path}",
+        f"Class: {info.get('domain')} / {info.get('frameworkTag') or 'none'}",
+        f"What happened: {what}",
+        f"Owner: {owner}",
+        f"Baseline: {'yes' if baseline else 'no'}; Backup: {backup_desc}",
+        f"Method: {method}; st_ino={st_ino}; st_dev={st_dev}; st_nlink={st_nlink}",
+        f"Rule: {rule}; Source: {source}",
+    ]
+    if method == "copy" and _row_value(row, "fallbackReason", None):
+        lines.append(f"Fallback copy: {_row_value(row, 'fallbackReason')}; target stays an independent copy.")
+    elif method != "copy":
+        lines.append("Hardlink rule: in-place edits reflect directly in staging and are not flagged as drift.")
+    lines.append(f"Next: {next_text}")
+    return "\n".join(lines)
+
+
+def _badge_for_domain(domain: str, rows: Sequence[Any]) -> DomainBadge:
+    domain_rows = []
+    for row in rows:
+        info = classify_row(row) if isinstance(row, dict) else {
+            "domain": _row_value(row, "domain", FRAMEWORKS_PLUGINS),
+            "baseline": bool(_row_value(row, "baseline", False)),
+        }
+        if info.get("domain") == domain:
+            domain_rows.append(row)
+    blocked = any(
+        str(_row_value(row, "status", "")) in ("pending_mod_collision", "blocked", "protected")
+        or bool(_row_value(row, "blocked", False))
+        for row in domain_rows
+    )
+    if domain == PROTECTED_BASEGAME:
+        count = sum(
+            1 for row in domain_rows
+            if str(_row_value(row, "status", "")) not in ("ignored", "ephemeral")
+        )
+        text = f"Basegame: {format_int(count)} changed"
+        if blocked:
+            text = f"Basegame: {format_int(count)} blocked"
+        tooltip = (
+            "Baseline keys include bin/x64/Cyberpunk2077.exe, archive/pc/content, r6/cache. "
+            "Restore refuses unlink without a verified backup."
+        )
+    elif domain == LOGS_EPHEMERAL:
+        count = sum(1 for row in domain_rows if str(_row_value(row, "status", "")) in ("ephemeral", "ignored") or _row_value(row, "ephemeral", False))
+        text = f"Logs: {format_int(count)} ignored"
+        tooltip = "Collapsed and excluded from default capture. Clean... is destructive and only allowed for non-baseline files."
+    else:
+        count = sum(
+            1 for row in domain_rows
+            if str(_row_value(row, "status", "")) in (
+                "runtime_modified", "both_changed", "deleted_runtime", "new_unmanaged",
+                "pending_mod_collision", "blocked", "protected",
+            )
+        )
+        prefix = {
+            LOAD_ORDER_REGISTRY: "Registry",
+            FRAMEWORKS_PLUGINS: "Frameworks",
+            USER_CONFIGS: "Configs",
+        }.get(domain, domain)
+        text = f"{prefix}: {format_int(count)} drift"
+        if blocked:
+            text = f"{prefix}: {format_int(count)} blocked"
+        if domain == LOAD_ORDER_REGISTRY:
+            tooltip = "archive/pc/mod/modlist.txt and modded r6/cache can change at runtime. Default is Overwrite and copy mode."
+        elif domain == USER_CONFIGS:
+            tooltip = "INI/TOML/JSON/SQLite state. Copy entries are isolated; hardlinked configs need a decision."
+        else:
+            tooltip = "CET, RED4ext, Redscript, TweakXL, ArchiveXL paths. Redeploy will replace or keep each per row."
+    return DomainBadge(domain=domain, text=text, count=count, blocked=blocked, tooltip=tooltip)
+
+
+def build_domain_badges(rows: Sequence[Any]) -> Tuple[DomainBadge, ...]:
+    return tuple(_badge_for_domain(domain, rows) for domain in DOMAINS)
 
 
 def _format_count_map(title: str, data: Any, singular: str = "source") -> List[str]:
@@ -468,6 +710,7 @@ def build_restore_preview(
         ("New runtime files", "Moved into overwrite/ after clean_baseline.json + manifest comparison"),
         ("Skipped and filtered", "Only clean-baseline files are skipped; runtime artifacts are captured"),
         ("Identity check", "Changed deployed targets are captured to overwrite/ before restore"),
+        ("Protected basegame deletions", format_int(data.get("protected_basegame_deletions", 0))),
     )
     warnings: List[str] = []
     if state == "Interrupted":
@@ -483,6 +726,7 @@ def build_restore_preview(
         confirm_label="Restore",
         can_confirm=True,
         mode="restore",
+        footer="Protected basegame deletions: 0.",
     )
 
 
@@ -490,6 +734,30 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
     from .review_state import STATUS_LABELS
 
     status = str(row.get("status", ""))
+    info = classify_row(row)
+    old_entry = row.get("_oldEntry") or {}
+    method = str(row.get("method") or old_entry.get("method") or "").lower()
+    mutable_rule = row.get("mutableRule") or row.get("mutableClass")
+    if not method:
+        method = "copy" if mutable_rule else "hardlink"
+    st_nlink = row.get("st_nlink", row.get("nlinkAfterDeploy", old_entry.get("nlinkAfterDeploy")))
+    st_ino = row.get("st_ino", row.get("inode", old_entry.get("inode")))
+    st_dev = row.get("st_dev", row.get("dev", old_entry.get("dev")))
+    backup = row.get("backup")
+    if backup is None:
+        backup = "missing"
+    normalized = dict(row)
+    normalized.update({
+        "domain": info["domain"],
+        "frameworkTag": info["frameworkTag"],
+        "baseline": info["baseline"],
+        "method": method,
+        "mutableRule": mutable_rule,
+        "backup": backup,
+        "st_nlink": st_nlink,
+        "st_ino": st_ino,
+        "st_dev": st_dev,
+    })
     return ExternalRowModel(
         key=str(row.get("key", "")),
         path=str(row.get("path", "")),
@@ -507,7 +775,24 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         fallback_warnings=tuple(str(x) for x in _safe_list(row.get("fallbackWarnings"))),
         in_mod_folder=bool(row.get("stagingInModFolder")),
         matched_rule=row.get("matchedRule"),
-        default_action=row.get("ruleDefaultAction"),
+        default_action=(row.get("ruleDefaultAction") or _row_default_action(row)),
+        domain=info["domain"],
+        framework_tag=info["frameworkTag"],
+        proof=proof_token(normalized),
+        tooltip=row_tooltip(normalized),
+        baseline=bool(info["baseline"]),
+        backup=str(backup) if not isinstance(backup, bool) else ("ok" if backup else "missing"),
+        method=method,
+        st_ino=st_ino,
+        st_dev=st_dev,
+        st_nlink=st_nlink,
+        sha256=row.get("targetSha256") or row.get("sha256"),
+        mutable_rule=mutable_rule,
+        source=str(row.get("stagingPath") or row.get("staging_path") or ""),
+        owner=str(row.get("mod") or row.get("owner") or "Unmanaged"),
+        legacy_keep_mapped=bool(row.get("legacyKeepMapped")),
+        blocked=bool(row.get("blocked") or status in ("pending_mod_collision", "blocked", "protected")),
+        ephemeral=bool(info["domain"] == LOGS_EPHEMERAL),
     )
 
 
@@ -561,6 +846,12 @@ def _external_details_lines(models: Sequence[ExternalRowModel]) -> List[str]:
     return lines
 
 
+def _row_default_action(row):
+    from .review_state import default_action
+
+    return default_action(row)
+
+
 def build_reconcile_preview(
     plan: Dict[str, Any],
     profile_name: str,
@@ -571,15 +862,19 @@ def build_reconcile_preview(
     plan = _safe_dict(plan)
     counts = _safe_dict(plan.get("counts"))
     external_counts = _safe_dict(plan.get("externalCounts"))
-    raw_rows = apply_rules(_safe_list(plan.get("external")), list(rules or []))
+    raw_input = list(_safe_list(plan.get("external"))) + list(_safe_list(plan.get("unmanaged")))
+    raw_rows = apply_rules(raw_input, list(rules or []))
     models = tuple(_external_row_model(row) for row in raw_rows if isinstance(row, dict))
     review = ExternalReviewModel(rows=models, groups=_external_groups(models))
+    badges = build_domain_badges(models)
     modlist = _safe_dict(plan.get("modlist"))
     modlist_source = str(modlist.get("display") or modlist.get("source") or "none")
     ext_summary = (
         f"{format_int(external_counts.get('runtime_modified', 0))} Runtime modified, "
+        f"{format_int(external_counts.get('refchange', 0))} Broken hardlink, "
         f"{format_int(external_counts.get('both_changed', 0))} Both changed, "
-        f"{format_int(external_counts.get('deleted_runtime', 0))} Deleted at runtime"
+        f"{format_int(external_counts.get('deleted_runtime', 0))} Deleted at runtime, "
+        f"{format_int(external_counts.get('srcdeleted', 0))} Staging source missing"
     )
     rows = (
         ("Profile", str(profile_name)),
@@ -592,6 +887,7 @@ def build_reconcile_preview(
         ("Removes", format_int(counts.get("removes", 0))),
         ("Migrations to copy", format_int(counts.get("migrations", 0))),
         ("No-op", format_int(counts.get("noops", 0))),
+        ("Overwrite copy syncs", format_int(counts.get("overwriteSyncs", 0))),
         ("Archive modlist changed", "yes" if plan.get("generatedChanged") else "no"),
         ("External changes", f"{format_int(len(models))} ({ext_summary})"),
     )
@@ -599,8 +895,7 @@ def build_reconcile_preview(
     warnings.extend(_modlist_warnings(modlist))
     if models:
         warnings.append(
-            f"{format_int(len(models))} external change(s) need an explicit choice "
-            "before Apply / Redeploy."
+            f"{format_int(len(models))} external change(s) have prefilled defaults; review before Apply / Redeploy."
         )
     if plan.get("generatedChanged"):
         warnings.append("Archive modlist content changed and will be updated on Apply.")
@@ -630,6 +925,8 @@ def build_reconcile_preview(
         can_confirm=True,
         mode="reconcile",
         review=review,
+        badges=badges,
+        footer="Protected basegame deletions: 0.",
     )
 
 
@@ -767,7 +1064,7 @@ def build_result_summary(
         ]
         return ResultModel(
             title="Deploy Complete",
-            subtitle="The active profile is deployed into the game root with hardlinks and copied mutable files.",
+            subtitle="The active profile is deployed into the game root with hardlinks; generated modlist.txt and OSError fallbacks are copies.",
             rows=rows,
             warnings=(),
             details="\n".join(lines),
@@ -809,6 +1106,7 @@ def build_result_summary(
         ("Identity conflicts", format_int(len(identity_conflicts))),
         ("Overwrite conflicts", format_int(len(overwrite_conflicts))),
         ("Retained backups", format_int(len(retained_backups))),
+        ("Protected basegame deletions", format_int(payload.get("protected_basegame_deletions", 0))),
         ("Elapsed", format_duration(elapsed_seconds)),
     )
     warnings: List[str] = []
@@ -861,56 +1159,94 @@ def build_toolbar_state(
     game_root: Any,
     deployed_count: int = 0,
     pending_count: int = 0,
+    drift_count: int = 0,
+    new_count: int = 0,
+    blocked_count: int = 0,
+    baseline_warning: str = "",
 ) -> ToolbarState:
     state = str(state or "Clean")
     profile = str(profile_name or "")
     root = str(game_root or "")
     pending = int(pending_count or 0)
+    drift = int(drift_count or 0)
+    new = int(new_count or 0)
+    blocked = int(blocked_count or 0)
+    review_count = drift + new + blocked
     if state == "Clean":
+        if baseline_warning:
+            return ToolbarState(
+                state=state,
+                primary_label="Deploy",
+                primary_action="deploy",
+                primary_tooltip=f"Deploy active profile '{profile}' into {root}. Baseline is stale; Refresh Clean Baseline is available now.",
+                status_text=f"Cyberpunk 2077: Blocked · {baseline_warning}",
+                warning=True,
+                launch_enabled=False,
+            )
         return ToolbarState(
             state=state,
             primary_label="Deploy",
             primary_action="deploy",
-            primary_tooltip=f"Deploy active profile '{profile}' into {root}",
-            status_text="Hardlink: Clean",
+            primary_tooltip=f"Deploy active profile '{profile}' into {root}. No drift or new files are pending.",
+            status_text="Cyberpunk 2077: Clean",
             warning=False,
             launch_enabled=False,
         )
     if state == "Deployed":
         count = int(deployed_count or 0)
+        base = f"Cyberpunk 2077: Deployed ({format_int(count)} files)" if count else "Cyberpunk 2077: Deployed"
+        parts = []
         if pending:
-            status_text = f"Hardlink: {format_int(pending)} changes pending - Redeploy"
-        else:
-            status_text = f"Hardlink: Deployed ({format_int(count)} files)" if count else "Hardlink: Deployed"
+            parts.append(f"{format_int(pending)} pending mod changes")
+        if drift:
+            parts.append(f"{format_int(drift)} drift")
+        if new:
+            parts.append(f"{format_int(new)} new")
+        if blocked:
+            parts.append(f"{format_int(blocked)} blocked")
+        status_text = base + (" · " + ", ".join(parts) if parts else "")
+        if review_count:
+            status_text += " · Review"
+        if baseline_warning:
+            status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
+        tooltip = f"Restore {root} to Clean state for profile '{profile}'. "
+        tooltip += f"{format_int(count)} deployed file(s); Restore will remove owned links and restore verified backups."
         return ToolbarState(
             state=state,
             primary_label="Restore",
             primary_action="restore",
-            primary_tooltip=f"Restore {root} to Clean state for profile '{profile}'",
+            primary_tooltip=tooltip,
             status_text=status_text,
-            warning=False,
+            warning=bool(blocked or baseline_warning),
             launch_enabled=True,
             redeploy_enabled=True,
+            review_count=review_count,
+            review_visible=bool(review_count),
         )
     if state == "Dirty":
-        status_text = f"Hardlink: {format_int(pending)} changes pending - Redeploy" if pending else "Hardlink: Dirty"
+        parts = [f"{format_int(drift)} drift", f"{format_int(new)} new", f"{format_int(blocked)} blocked"]
+        status_text = f"Cyberpunk 2077: Dirty ({', '.join(parts)})"
+        if baseline_warning:
+            status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
         return ToolbarState(
             state=state,
             primary_label="Restore",
             primary_action="restore",
-            primary_tooltip=f"State Dirty: inspect the last report or Restore {root}",
+            primary_tooltip=f"State Dirty ({format_int(drift)} drift, {format_int(blocked)} blocked): review before Restore {root}; protected files are never unlinked without verified backups.",
             status_text=status_text,
             warning=True,
             launch_enabled=False,
             redeploy_enabled=True,
+            review_count=review_count,
+            review_visible=bool(review_count),
         )
     if state == "Interrupted":
         return ToolbarState(
             state=state,
             primary_label="Restore",
             primary_action="restore",
-            primary_tooltip=f"State Interrupted: Restore {root} before launching or deploying",
-            status_text="Hardlink: Interrupted",
+            primary_tooltip=f"State Interrupted: Restore {root} before launching or deploying.",
+            status_text="Cyberpunk 2077: Interrupted",
             warning=True,
             launch_enabled=False,
         )
@@ -920,7 +1256,7 @@ def build_toolbar_state(
             primary_label="Working...",
             primary_action="none",
             primary_tooltip=f"Hardlink operation in progress: {state}",
-            status_text=f"Hardlink: {state}",
+            status_text=f"Cyberpunk 2077: {state}",
             warning=False,
             launch_enabled=False,
         )
@@ -929,8 +1265,8 @@ def build_toolbar_state(
             state=state,
             primary_label="Inspect Report",
             primary_action="inspect",
-            primary_tooltip="The hardlink state could not be read; open the last operation report",
-            status_text="Hardlink: Error",
+            primary_tooltip="The hardlink state could not be read; open the last operation report.",
+            status_text="Cyberpunk 2077: State unreadable",
             warning=True,
             launch_enabled=False,
         )
@@ -938,10 +1274,50 @@ def build_toolbar_state(
         state=state,
         primary_label="Deploy",
         primary_action="deploy",
-        primary_tooltip=f"Deploy active profile '{profile}' into {root}",
-        status_text=f"Hardlink: {state}",
+        primary_tooltip=f"Deploy active profile '{profile}' into {root}.",
+        status_text=f"Cyberpunk 2077: {state}",
         warning=False,
         launch_enabled=False,
+    )
+
+
+def build_status_strip(
+    state: str,
+    profile_name: str,
+    game_root: Any,
+    deployed_count: int = 0,
+    pending_count: int = 0,
+    drift_count: int = 0,
+    new_count: int = 0,
+    blocked_count: int = 0,
+    baseline_warning: str = "",
+    last_operation: Optional[str] = None,
+    progress_text: str = "",
+    rows: Optional[Sequence[Any]] = None,
+) -> StatusStripState:
+    toolbar = build_toolbar_state(
+        state, profile_name, game_root, deployed_count, pending_count,
+        drift_count, new_count, blocked_count, baseline_warning,
+    )
+    actionable = int(drift_count or 0) + int(new_count or 0) + int(blocked_count or 0)
+    review_label = f"Review ({format_int(actionable)})" if actionable else "Review"
+    restore_label = None
+    if state in ("Deployed", "Dirty"):
+        if last_operation == "deploy_clean":
+            restore_label = "Undo Deploy"
+        elif last_operation in ("deploy", "reconcile"):
+            restore_label = "Restore to Clean"
+    pill_text = f"Cyberpunk 2077: {progress_text}" if progress_text else toolbar.status_text
+    badges = build_domain_badges(rows) if rows is not None else ()
+    return StatusStripState(
+        pill_text=pill_text,
+        pill_tooltip=toolbar.primary_tooltip,
+        review_visible=actionable > 0,
+        review_label=review_label,
+        restore_action_label=restore_label,
+        warning=toolbar.warning,
+        review_count=actionable,
+        badges=badges,
     )
 
 
