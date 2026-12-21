@@ -1,32 +1,61 @@
 """Native-styled preview, result, report, and filter dialogs."""
 
+from dataclasses import fields
 from pathlib import Path
 
 from ..qt_compat import (
     ALIGN_RIGHT,
+    DECORATION_ROLE,
+    DISPLAY_ROLE,
+    EDIT_ROLE,
+    EXTENDED_SELECTION,
+    FORM_ALL_NON_FIXED,
+    FORM_DONT_WRAP,
+    HORIZONTAL,
+    SELECT_ROWS,
+    TEXT_SELECTABLE_BY_MOUSE,
+    TOOLTIP_ROLE,
+    USER_ROLE,
+    QAbstractTableModel,
+    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QIcon,
     QLabel,
+    QLineEdit,
     QMessageBox,
+    QModelIndex,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSettings,
+    QSizePolicy,
+    SIZE_POLICY_EXPANDING,
+    SIZE_POLICY_MINIMUM_EXPANDING,
+    QSortFilterProxyModel,
+    QSplitter,
     QStyle,
+    QStyledItemDelegate,
+    QTableView,
+    QToolButton,
     QVBoxLayout,
     QWidget,
-    TEXT_SELECTABLE_BY_MOUSE,
+    Qt,
 )
+from .domains import DOMAINS, LOGS_EPHEMERAL
 from .external_rules import format_rule_lines, load_rules, parse_rule_lines, save_rules
+from .review_model import ACTION_COLUMN, COLUMNS, STATE_CHIPS, ReviewTableData
 from .review_state import (
     ACTION_LABELS,
     MAPPED_LABEL,
+    STATUS_LABELS,
     ReviewState,
     choices_for,
 )
-from .ui_format import PreviewModel, ResultModel, _format_mtime
+from .ui_format import PreviewModel, ResultModel, _format_mtime, build_domain_badges
 
 
 def standard_icon(widget, name: str) -> QIcon:
@@ -40,6 +69,482 @@ def standard_icon(widget, name: str) -> QIcon:
         return style.standardIcon(pixmap)
     except Exception:
         return QIcon()
+
+
+_ITEM_FLAG = getattr(Qt, "ItemFlag", Qt)
+_ITEM_IS_EDITABLE = getattr(_ITEM_FLAG, "ItemIsEditable")
+_BACKGROUND_ROLE = getattr(getattr(Qt, "ItemDataRole", Qt), "BackgroundRole")
+_HEADER_RESIZE = getattr(QHeaderView, "ResizeMode", QHeaderView)
+_HEADER_INTERACTIVE = getattr(_HEADER_RESIZE, "Interactive")
+
+
+class ReviewTableModel(QAbstractTableModel):
+    """Flat table adapter over ReviewTableData. No per-row widgets."""
+
+    def __init__(self, data_obj: ReviewTableData, parent=None):
+        super().__init__(parent)
+        self.data_obj = data_obj
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else self.data_obj.row_count()
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=DISPLAY_ROLE):
+        if role == DISPLAY_ROLE and orientation == HORIZONTAL:
+            return self.data_obj.header(section)
+        return None
+
+    def data(self, index, role=DISPLAY_ROLE):
+        if not index.isValid():
+            return None
+        row = index.row()
+        column = index.column()
+        if role == DISPLAY_ROLE:
+            return self.data_obj.cell(row, column)
+        if role == EDIT_ROLE:
+            if column != ACTION_COLUMN:
+                return None
+            r = self.data_obj.row_for_index(row)
+            return self.data_obj.action(r) if r is not None else None
+        if role == TOOLTIP_ROLE:
+            return self.data_obj.tooltip(row)
+        if role == USER_ROLE:
+            r = self.data_obj.row_for_index(row)
+            return str(r.get("key")) if r is not None else None
+        if role == DECORATION_ROLE and column == 2:
+            r = self.data_obj.row_for_index(row) or {}
+            parent = self.parent()
+            if parent is not None and hasattr(parent, "style"):
+                status = str(r.get("status") or "")
+                if r.get("blocked") or status in ("pending_mod_collision", "blocked", "protected"):
+                    name = "SP_MessageBoxCritical"
+                elif status == "new_unmanaged":
+                    name = "SP_FileIcon"
+                elif status == "deleted_runtime":
+                    name = "SP_TrashIcon"
+                elif status == "ephemeral":
+                    name = "SP_DialogDiscardButton"
+                elif status == "srcdeleted":
+                    name = "SP_DialogDiscardButton"
+                elif status == "refchange":
+                    name = "SP_MessageBoxWarning"
+                elif status in ("runtime_modified", "both_changed"):
+                    name = "SP_MessageBoxWarning"
+                else:
+                    name = "SP_DialogOkButton"
+                return standard_icon(parent, name)
+        return None
+
+    def flags(self, index):
+        base = super().flags(index)
+        if index.isValid() and index.column() == ACTION_COLUMN and self.data_obj.action_choices(index.row()):
+            return base | _ITEM_IS_EDITABLE
+        return base
+
+    def setData(self, index, value, role=EDIT_ROLE):
+        if not index.isValid() or index.column() != ACTION_COLUMN:
+            return False
+        if role not in (EDIT_ROLE, DISPLAY_ROLE):
+            return False
+        if self.data_obj.set_action(index.row(), str(value)):
+            self.dataChanged.emit(index, index)
+            return True
+        return False
+
+    def refresh(self):
+        rows = self.data_obj.row_count()
+        if rows:
+            self.dataChanged.emit(self.index(0, 0), self.index(rows - 1, len(COLUMNS) - 1))
+
+
+class ReviewFilterProxy(QSortFilterProxyModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.domains = set(DOMAINS) - {LOGS_EPHEMERAL}
+        self.states = set()
+        self.search_text = ""
+        self.show_logs = False
+        self.setDynamicSortFilter(True)
+
+    def configure(self, domains=None, states=None, search="", show_logs=False):
+        self.domains = set(domains) if domains is not None else set(DOMAINS)
+        self.states = set(states or ())
+        self.search_text = str(search or "")
+        self.show_logs = bool(show_logs)
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, source_row, source_parent):
+        model = self.sourceModel()
+        if isinstance(model, ReviewTableModel):
+            return model.data_obj.row_matches(
+                source_row, self.domains, self.states, self.search_text, self.show_logs
+            )
+        return True
+
+    def lessThan(self, left, right):
+        model = self.sourceModel()
+        if isinstance(model, ReviewTableModel):
+            lv = model.data_obj.cell(left.row(), left.column()).casefold()
+            rv = model.data_obj.cell(right.row(), right.column()).casefold()
+            return lv < rv
+        return super().lessThan(left, right)
+
+
+class ReviewActionDelegate(QStyledItemDelegate):
+    """Click/edit Action editor using native QComboBox, no persistent row widgets."""
+
+    def __init__(self, data_obj: ReviewTableData, parent=None):
+        super().__init__(parent)
+        self.data_obj = data_obj
+
+    def createEditor(self, parent, option, index):
+        row = self.data_obj.row_by_key(index.data(USER_ROLE))
+        choices = choices_for(row) if row is not None else ()
+        if not choices:
+            return None
+        editor = QComboBox(parent)
+        for action in choices:
+            editor.addItem(ACTION_LABELS.get(action, action), action)
+        return editor
+
+    def setEditorData(self, editor, index):
+        row = self.data_obj.row_by_key(index.data(USER_ROLE))
+        current = self.data_obj.action(row) if row is not None else None
+        pos = editor.findData(current)
+        if pos >= 0:
+            editor.setCurrentIndex(pos)
+
+    def setModelData(self, editor, model, index):
+        action = editor.currentData()
+        if action:
+            model.setData(index, action, EDIT_ROLE)
+
+
+class ReviewDialog(QDialog):
+    """CP2077-only native Review UI: flat table, delegate action editor, inline diff."""
+
+    def __init__(self, model: PreviewModel, parent=None, profile_key="", rows=None):
+        super().__init__(parent)
+        self.model = model
+        self.choice = None
+        self._profile_key = str(profile_key or "")
+        raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
+        self.data = ReviewTableData(raw_rows)
+        self.review_state = self.data.state
+        self.setWindowTitle("Cyberpunk 2077 File Drift")
+        self.resize(1040, 660)
+        layout = QVBoxLayout(self)
+
+        heading = QLabel(str(model.subtitle or "Review runtime drift and new unmanaged files before applying."))
+        heading.setWordWrap(True)
+        layout.addWidget(heading)
+
+        badge_row = QHBoxLayout()
+        badges = list(getattr(model, "badges", ()) or ()) or list(build_domain_badges(raw_rows))
+        self.badge_labels = {}
+        for badge in badges:
+            label = QLabel(badge.text)
+            label.setToolTip(badge.tooltip)
+            badge_row.addWidget(label)
+            self.badge_labels[badge.domain] = label
+        badge_row.addStretch(1)
+        layout.addLayout(badge_row)
+
+        chip_row = QHBoxLayout()
+        self.domain_chips = {}
+        for domain in DOMAINS:
+            chip = QToolButton()
+            chip.setText(domain)
+            chip.setCheckable(True)
+            chip.setChecked(domain != LOGS_EPHEMERAL)
+            chip.setToolTip(f"Filter {domain} rows")
+            chip.toggled.connect(self._update_filter)
+            chip_row.addWidget(chip)
+            self.domain_chips[domain] = chip
+        self.state_chips = {}
+        for state_name in STATE_CHIPS:
+            chip = QToolButton()
+            chip.setText(state_name)
+            chip.setCheckable(True)
+            chip.setToolTip(f"Filter {state_name} rows")
+            chip.toggled.connect(self._update_filter)
+            chip_row.addWidget(chip)
+            self.state_chips[state_name] = chip
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Search path, mod, domain, state")
+        self.search_edit.textChanged.connect(self._update_filter)
+        chip_row.addWidget(self.search_edit, 1)
+        layout.addLayout(chip_row)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal if hasattr(Qt, "Orientation") else Qt.Horizontal, self)
+        self.splitter = splitter
+        self.table = QTableView(splitter)
+        self.table.setSelectionBehavior(SELECT_ROWS)
+        self.table.setSelectionMode(EXTENDED_SELECTION)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSortingEnabled(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setItemDelegateForColumn(
+            ACTION_COLUMN, ReviewActionDelegate(self.data, self.table)
+        )
+        self.table.horizontalHeader().setSectionResizeMode(_HEADER_INTERACTIVE)
+        self.proxy = ReviewFilterProxy(self)
+        self.qt_model = ReviewTableModel(self.data, self)
+        self.proxy.setSourceModel(self.qt_model)
+        self.table.setModel(self.proxy)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.selectionModel().currentRowChanged.connect(self._update_details)
+        self.table.selectionModel().selectionChanged.connect(self._refresh_footer)
+
+        detail_pane = QWidget(splitter)
+        detail_layout = QVBoxLayout(detail_pane)
+        self.detail_labels = {}
+        form = QFormLayout()
+        form.setLabelAlignment(ALIGN_RIGHT)
+        for key in (
+            "Path", "Domain", "State", "Owner", "Baseline", "Backup",
+            "Method", "st_ino", "st_dev", "st_nlink", "Hardlink rule", "Rule",
+            "Source", "Planned effect",
+        ):
+            value = QLabel("-")
+            value.setWordWrap(True)
+            value.setTextInteractionFlags(TEXT_SELECTABLE_BY_MOUSE)
+            form.addRow(QLabel(key), value)
+            self.detail_labels[key] = value
+        detail_layout.addLayout(form)
+        self.diff_view = QPlainTextEdit()
+        self.diff_view.setReadOnly(True)
+        self.diff_view.setPlaceholderText("Unified text diff for readable configs and scripts.")
+        detail_layout.addWidget(self.diff_view, 1)
+        splitter.addWidget(self.table)
+        splitter.addWidget(detail_pane)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+        self._settings = QSettings("MO2_Hardlink_Builder", "ReviewDialog")
+        settings_key = f"splitter/{self._profile_key}" if self._profile_key else "splitter"
+        self._settings_key = settings_key
+        saved = self._settings.value(settings_key)
+        if saved is not None:
+            try:
+                self.splitter.restoreState(saved)
+            except Exception:
+                pass
+
+        bulk = QHBoxLayout()
+        bulk.addWidget(QLabel("Scope:"))
+        self.scope_combo = QComboBox()
+        for label, value in (
+            ("Selected rows", "selected"),
+            ("Visible filtered rows", "visible"),
+            ("All rows", "all"),
+        ):
+            self.scope_combo.addItem(label, value)
+        self.scope_combo.setCurrentIndex(1)
+        bulk.addWidget(self.scope_combo)
+        self.bulk_buttons = {}
+        for label, action, confirm in (
+            ("Set Overwrite", "overwrite", False),
+            ("Set Reuse Staged File", "reuse", False),
+            ("Set Keep Deleted", "keep", False),
+            ("Move to Overwrite", "move_overwrite", False),
+            ("Ignore", "ignore", False),
+            ("Delete...", "delete", True),
+            ("Clean...", "delete_logs", True),
+        ):
+            button = QPushButton(label)
+            button.clicked.connect(
+                lambda checked=False, a=action, c=confirm: self._bulk(a, c)
+            )
+            bulk.addWidget(button)
+            self.bulk_buttons[action] = button
+        bulk.addStretch(1)
+        layout.addLayout(bulk)
+
+        self.footer_label = QLabel(self.data.footer_text())
+        self.footer_label.setWordWrap(True)
+        layout.addWidget(self.footer_label)
+
+        self._matches_label = QLabel("")
+        layout.addWidget(self._matches_label)
+
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.reject)
+        button_row.addWidget(self.cancel_button)
+        self.preview_button = QPushButton("Preview Changes")
+        self.preview_button.clicked.connect(self._refresh_all)
+        button_row.addWidget(self.preview_button)
+        self.apply_button = QPushButton(str(model.confirm_label or "Apply"))
+        self.apply_button.clicked.connect(self._apply)
+        button_row.addWidget(self.apply_button)
+        layout.addLayout(button_row)
+
+        self._update_filter()
+        self._refresh_footer()
+        self._select_first_row()
+
+    @staticmethod
+    def _rows_from_model(model):
+        review = getattr(model, "review", None)
+        if review is None:
+            return []
+        raw_rows = []
+        for row in review.rows:
+            if hasattr(row, "__dataclass_fields__"):
+                item = {field.name: getattr(row, field.name) for field in fields(row)}
+            elif isinstance(row, dict):
+                item = dict(row)
+            else:
+                item = {}
+            item.update({
+                "matchedRule": item.get("matched_rule") or item.get("matchedRule"),
+                "ruleDefaultAction": (
+                    item.get("default_action") if item.get("matched_rule") or item.get("matchedRule") else None
+                ),
+                "legacyKeepMapped": bool(item.get("legacy_keep_mapped")),
+                "mutableRule": item.get("mutable_rule") or item.get("mutableRule"),
+                "stagingPath": item.get("staging_path") or item.get("stagingPath") or "",
+                "stagingInModFolder": bool(item.get("in_mod_folder")),
+                "gameSize": item.get("game_size"),
+                "gameMtimeNs": item.get("game_mtime_ns"),
+                "stagingSize": item.get("staging_size"),
+                "stagingMtimeNs": item.get("staging_mtime_ns"),
+                "diffNote": item.get("diff_note") or "",
+                "fallbackWarnings": list(item.get("fallback_warnings") or ()),
+                "mod": item.get("mod") or item.get("owner") or "",
+                "owner": item.get("owner") or item.get("mod") or "Unmanaged",
+            })
+            raw_rows.append(item)
+        return raw_rows
+
+    def _update_filter(self, *_args):
+        domains = {d for d, chip in self.domain_chips.items() if chip.isChecked()}
+        states = {s for s, chip in self.state_chips.items() if chip.isChecked()}
+        show_logs = LOGS_EPHEMERAL in domains
+        self.proxy.configure(domains, states, self.search_edit.text(), show_logs)
+        visible = self.proxy.rowCount()
+        self._matches_label.setText(f"{visible} matching row(s)")
+
+    def _selected_source_rows(self):
+        rows = []
+        sel = self.table.selectionModel()
+        if sel is None:
+            return rows
+        for index in sel.selectedRows():
+            rows.append(self.proxy.mapToSource(index).row())
+        return sorted(set(rows))
+
+    def _visible_source_rows(self):
+        rows = []
+        for proxy_row in range(self.proxy.rowCount()):
+            rows.append(self.proxy.mapToSource(self.proxy.index(proxy_row, 0)).row())
+        return rows
+
+    def _scope_rows(self):
+        scope = self.scope_combo.currentData() or "visible"
+        return self.data.scope_indices(
+            scope, selected=self._selected_source_rows(), visible=self._visible_source_rows()
+        )
+
+    def _bulk(self, action, confirm=False):
+        if action == "delete_logs":
+            rows = [
+                idx for idx in self._scope_rows()
+                if self.data.row_for_index(idx).get("domain") == LOGS_EPHEMERAL
+            ]
+            action = "delete"
+        else:
+            rows = self._scope_rows()
+        if not rows:
+            return
+        if confirm:
+            try:
+                yes = QMessageBox.StandardButton.Yes
+                buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            except AttributeError:
+                yes = QMessageBox.Yes
+                buttons = QMessageBox.Yes | QMessageBox.No
+            if QMessageBox.question(
+                self, "Confirm destructive action",
+                f"Apply {ACTION_LABELS.get(action, action)} to {len(rows)} row(s)?",
+                buttons,
+            ) != yes:
+                return
+        self.data.apply_bulk(rows, action)
+        self.qt_model.refresh()
+        self._refresh_footer()
+        self._update_details()
+
+    def _update_details(self, *_args):
+        index = self.table.currentIndex()
+        if not index.isValid():
+            return
+        source_row = self.proxy.mapToSource(index).row()
+        row = self.data.row_for_index(source_row)
+        if row is None:
+            return
+        info = {
+            "Path": row.get("path") or row.get("key") or "-",
+            "Domain": row.get("domain") or "-",
+            "State": STATUS_LABELS.get(str(row.get("status")), str(row.get("status") or "-")),
+            "Owner": row.get("owner") or row.get("mod") or "Unmanaged",
+            "Baseline": "yes" if row.get("baseline") else "no",
+            "Backup": row.get("backup") or "missing",
+            "Method": row.get("method") or "hardlink",
+            "st_ino": str(row.get("st_ino", row.get("inode", "unknown"))),
+            "st_dev": str(row.get("st_dev", row.get("dev", "unknown"))),
+            "st_nlink": str(row.get("st_nlink", row.get("nlinkAfterDeploy", "unknown"))),
+            "Hardlink rule": (
+                "In-place edits reflect directly in staging and are not flagged as drift."
+                if str(row.get("method") or "hardlink") != "copy"
+                else "Copy mode; independent target."
+            ),
+            "Rule": row.get("mutableRule") or row.get("mutable_rule") or "none",
+            "Source": row.get("stagingPath") or row.get("source") or "unknown",
+            "Planned effect": self.data.consequence(row),
+        }
+        for key, label in self.detail_labels.items():
+            label.setText(str(info.get(key, "-")))
+            label.setToolTip(str(row.get("tooltip") or ""))
+        diff = str(row.get("diff") or "")
+        note = str(row.get("diffNote") or "")
+        self.diff_view.setPlainText(diff if diff else note)
+
+    def _select_first_row(self):
+        if self.proxy.rowCount() > 0:
+            self.table.selectRow(0)
+            self._update_details()
+
+    def _refresh_footer(self, *_args):
+        self.footer_label.setText(self.data.footer_text())
+        self.apply_button.setEnabled(bool(self.data.apply_enabled))
+        self._update_filter()
+
+    def _refresh_all(self):
+        self.qt_model.beginResetModel()
+        self.qt_model.endResetModel()
+        self._update_filter()
+        self._refresh_footer()
+        self._select_first_row()
+
+    def _apply(self):
+        if not self.data.apply_enabled:
+            return
+        self.choice = "confirm"
+        self.accept()
+
+    def done(self, result):
+        try:
+            if self._settings is not None:
+                self._settings.setValue(self._settings_key, self.splitter.saveState())
+        except Exception:
+            pass
+        super().done(result)
 
 
 class FormattedDialog(QDialog):
@@ -366,8 +871,8 @@ class ExternalRulesDialog(QDialog):
         help_label = QLabel(
             "Optional sticky rules, one per line:\n"
             "status|action|pattern|label\n"
-            "status: runtime_modified, both_changed, deleted_runtime\n"
-            "action: overwrite, reuse, keep\n"
+            "status: runtime_modified, refchange, both_changed, deleted_runtime, srcdeleted\n"
+            "action: overwrite, reuse, keep, move_overwrite, delete\n"
             "Empty by default. Matched rows stay badged and 1-click overridable."
         )
         help_label.setWordWrap(True)
