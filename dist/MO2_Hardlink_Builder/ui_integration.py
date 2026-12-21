@@ -162,7 +162,7 @@ class HardlinkController:
         game = self.organizer.managedGame()
         game_root = Path(game.gameDirectory().absolutePath())
         state_dir = state_dir_for(self.organizer, profile_name)
-        state, _ = self._read_state(state_dir)
+        state, _, _ = self._read_state(state_dir)
         return Context(profile_name, game_root, state_dir, state)
 
     def _current_context(self) -> Optional[Context]:
@@ -192,8 +192,9 @@ class HardlinkController:
     def _read_state(self, state_dir: Path) -> tuple:
         status = build_engine(self.organizer).status()
         state = str(status.get("state", "Clean") or "Clean")
+        reason = str(status.get("dirtyReason") or "")
         count = self._deployed_file_count(state_dir) if state == "Deployed" else 0
-        return state, count
+        return state, count, reason
 
     def _last_report_text(self) -> Optional[str]:
         context = self._current_context()
@@ -374,7 +375,7 @@ class HardlinkController:
             game = self.organizer.managedGame()
             game_root = Path(game.gameDirectory().absolutePath())
             state_dir = state_dir_for(self.organizer, profile_name)
-            state, count = self._read_state(state_dir)
+            state, count, dirty_reason = self._read_state(state_dir)
         except Exception:
             self._baseline_warning = ""
             self._toolbar_state = build_toolbar_state("Error", self._profile_name, self._game_root, 0)
@@ -401,12 +402,13 @@ class HardlinkController:
         self._toolbar_state = build_toolbar_state(
             state, profile_name, game_root, count, self._pending_count,
             self._drift_count, self._new_count, self._blocked_count,
-            self._baseline_warning,
+            self._baseline_warning, dirty_reason,
         )
         self._status_strip = build_status_strip(
             state, profile_name, game_root, count, self._pending_count,
             self._drift_count, self._new_count, self._blocked_count,
             self._baseline_warning, last_operation=self._last_operation,
+            dirty_reason=dirty_reason,
         )
         self._apply_toolbar_state()
 
@@ -1024,7 +1026,7 @@ class HardlinkController:
                     self._last_operation = "restore"
             state_after = ""
             try:
-                state_after, _ = self._read_state(context.state_dir)
+                state_after, _, _ = self._read_state(context.state_dir)
             except Exception:
                 state_after = ""
             self._persist_report(

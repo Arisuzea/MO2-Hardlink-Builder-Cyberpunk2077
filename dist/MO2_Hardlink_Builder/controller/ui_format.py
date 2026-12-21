@@ -1163,6 +1163,7 @@ def build_toolbar_state(
     new_count: int = 0,
     blocked_count: int = 0,
     baseline_warning: str = "",
+    dirty_reason: str = "",
 ) -> ToolbarState:
     state = str(state or "Clean")
     profile = str(profile_name or "")
@@ -1171,6 +1172,7 @@ def build_toolbar_state(
     drift = int(drift_count or 0)
     new = int(new_count or 0)
     blocked = int(blocked_count or 0)
+    reason = str(dirty_reason or "").strip()
     review_count = drift + new + blocked
     if state == "Clean":
         if baseline_warning:
@@ -1225,14 +1227,22 @@ def build_toolbar_state(
         )
     if state == "Dirty":
         parts = [f"{format_int(drift)} drift", f"{format_int(new)} new", f"{format_int(blocked)} blocked"]
+        if reason:
+            parts.append(reason)
         status_text = f"Cyberpunk 2077: Dirty ({', '.join(parts)})"
         if baseline_warning:
             status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
+        tooltip = (
+            f"State Dirty ({format_int(drift)} drift, {format_int(new)} new, "
+            f"{format_int(blocked)} blocked"
+            + (f", {reason}" if reason else "")
+            + f"): review before Restore {root}; protected files are never unlinked without verified backups."
+        )
         return ToolbarState(
             state=state,
             primary_label="Restore",
             primary_action="restore",
-            primary_tooltip=f"State Dirty ({format_int(drift)} drift, {format_int(blocked)} blocked): review before Restore {root}; protected files are never unlinked without verified backups.",
+            primary_tooltip=tooltip,
             status_text=status_text,
             warning=True,
             launch_enabled=False,
@@ -1294,10 +1304,11 @@ def build_status_strip(
     last_operation: Optional[str] = None,
     progress_text: str = "",
     rows: Optional[Sequence[Any]] = None,
+    dirty_reason: str = "",
 ) -> StatusStripState:
     toolbar = build_toolbar_state(
         state, profile_name, game_root, deployed_count, pending_count,
-        drift_count, new_count, blocked_count, baseline_warning,
+        drift_count, new_count, blocked_count, baseline_warning, dirty_reason,
     )
     actionable = int(drift_count or 0) + int(new_count or 0) + int(blocked_count or 0)
     review_label = f"Review ({format_int(actionable)})" if actionable else "Review"
