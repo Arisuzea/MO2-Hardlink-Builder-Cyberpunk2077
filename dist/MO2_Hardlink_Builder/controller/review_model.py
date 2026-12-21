@@ -8,12 +8,45 @@ from .review_state import (
     ReviewState,
     choices_for,
     effective_action,
+    initial_default,
     is_blocked,
 )
 
 COLUMNS = ("File", "Domain", "State", "Owner", "Proof", "Action", "Consequence")
 ACTION_COLUMN = 5
 STATE_CHIPS = ("Drift", "New unmanaged", "Blocked", "Modified copy", "Deleted")
+DEFAULT_BULK_SCOPE = "selected"
+EDITABLE_COLUMNS = (ACTION_COLUMN,)
+
+
+def chip_label(text) -> str:
+    return str(text).replace("&", "&&")
+
+
+def is_editable_column(column) -> bool:
+    return column in EDITABLE_COLUMNS
+
+
+def overview_fields(row) -> dict:
+    baseline = bool(row.get("baseline"))
+    status = str(row.get("status") or "")
+    backup = str(row.get("backup") or "missing")
+    if not baseline:
+        backup = "n/a (not baseline)"
+    deploy_nlink = row.get("deploy_nlink")
+    if deploy_nlink is None:
+        deploy_nlink = row.get("nlinkAfterDeploy")
+    live_nlink = row.get("live_nlink")
+    if status == "deleted_runtime":
+        live_text = "0 (missing)"
+    else:
+        live_text = str(live_nlink if live_nlink is not None else row.get("st_nlink", "unknown"))
+    return {
+        "Baseline": "yes" if baseline else "no",
+        "Backup": backup,
+        "Deploy nlink": str(deploy_nlink if deploy_nlink is not None else "unknown"),
+        "Live nlink": live_text,
+    }
 
 
 def _backup_value(value):
@@ -55,8 +88,9 @@ class ReviewTableData:
             raw = []
             for item in rows or []:
                 row = dict(item)
-                row.setdefault("matchedRule", item.get("matchedRule"))
-                row.setdefault("ruleDefaultAction", item.get("ruleDefaultAction"))
+                matched = item.get("matchedRule") or item.get("matched_rule")
+                row["matchedRule"] = matched
+                row["ruleDefaultAction"] = item.get("ruleDefaultAction") if matched else None
                 row.setdefault("legacyKeepMapped", bool(item.get("legacyKeepMapped")))
                 raw.append(row)
         normalized = []
@@ -120,9 +154,50 @@ class ReviewTableData:
         return ACTION_LABELS.get(action, str(action))
 
     def consequence(self, row):
+        label = self._short_consequence(row)
+        if row.get("legacyKeepMapped"):
+            return f"{label} (legacy rule)"
+        return label
+
+    def consequence_detail(self, row):
         note = f"Legacy rule: {MAPPED_LABEL}; " if row.get("legacyKeepMapped") else ""
-        base = self._consequence_text(row)
-        return note + base
+        return note + self._consequence_text(row)
+
+    def _short_consequence(self, row):
+        status = row.get("status")
+        action = effective_action(row, self.action(row))
+        if is_blocked(row):
+            return "Blocked"
+        if status == "new_unmanaged":
+            return {
+                "move_overwrite": "Capture to overwrite",
+                "ignore": "Ignore",
+                "delete": "Delete",
+            }.get(action, "Review action")
+        if status == "pending_mod_collision":
+            return "Blocked: mod-owned"
+        if status == "deleted_runtime":
+            return {
+                "reuse": "Restore from staging",
+                "keep": "Keep deleted",
+            }.get(action, "Review action")
+        if status in ("refchange", "both_changed"):
+            return {
+                "overwrite": "Overwrite staging",
+                "reuse": "Restore from staging",
+            }.get(action, "Review action")
+        if status == "srcdeleted":
+            return {
+                "move_overwrite": "Move staged to reports",
+                "delete": "Delete game copy",
+            }.get(action, "Review action")
+        if action == "overwrite":
+            return "Overwrite staging"
+        if action == "reuse":
+            return "Restore from staging"
+        if row.get("baseline") and row.get("backup") == "missing":
+            return "Blocked: no backup"
+        return "Apply action"
 
     def _consequence_text(self, row):
         status = row.get("status")

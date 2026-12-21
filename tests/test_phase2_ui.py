@@ -236,7 +236,8 @@ class Phase2UiTests(unittest.TestCase):
         self.assertEqual(ui_format.proof_token(deleted), "DEL · missing")
         tooltip = ui_format.row_tooltip(hardlink)
         for needle in ("Class:", "What happened:", "Owner:", "Baseline:", "Backup:",
-                       "Method:", "st_ino=123", "st_dev=1", "st_nlink=2", "Rule:", "Source:", "Next:"):
+                       "Method:", "st_ino=123", "st_dev=1", "Deploy nlink: 2", "Live nlink: 2",
+                       "Rule:", "Source:", "Next:"):
             self.assertIn(needle, tooltip)
 
 

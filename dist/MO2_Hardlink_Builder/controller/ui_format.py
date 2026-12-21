@@ -114,6 +114,8 @@ class ExternalRowModel:
     legacy_keep_mapped: bool = False
     blocked: bool = False
     ephemeral: bool = False
+    deploy_nlink: Optional[int] = None
+    live_nlink: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -296,7 +298,7 @@ def proof_token(row: Any) -> str:
 
 
 def row_tooltip(row: Any) -> str:
-    from .review_state import ACTION_LABELS, STATUS_LABELS, default_action
+    from .review_state import ACTION_LABELS, STATUS_LABELS, initial_default
 
     info = classify_row(row) if isinstance(row, dict) else {
         "domain": _row_value(row, "domain", FRAMEWORKS_PLUGINS),
@@ -308,19 +310,30 @@ def row_tooltip(row: Any) -> str:
     path = str(_row_value(row, "path", _row_value(row, "key", "")) or "")
     owner = str(_row_value(row, "owner", _row_value(row, "mod", "Unmanaged")) or "Unmanaged")
     baseline = bool(info.get("baseline"))
-    backup_desc = _backup_state(row)
+    backup_desc = _backup_state(row) if baseline else "n/a (not baseline)"
     method = str(_row_value(row, "method", "hardlink") or "hardlink")
     st_ino = _row_value(row, "st_ino", _row_value(row, "inode", "unknown"))
     st_dev = _row_value(row, "st_dev", _row_value(row, "dev", "unknown"))
     st_nlink = _row_value(row, "st_nlink", _row_value(row, "nlinkAfterDeploy", "unknown"))
+    deploy_nlink = _row_value(row, "deploy_nlink", None)
+    if deploy_nlink is None:
+        deploy_nlink = _row_value(row, "nlinkAfterDeploy", st_nlink)
+    if status == "deleted_runtime":
+        live_nlink = "0 (missing)"
+    elif _row_value(row, "live_nlink", None) is not None:
+        live_nlink = _row_value(row, "live_nlink")
+    else:
+        live_nlink = st_nlink
     rule = _row_value(row, "mutable_rule", _row_value(row, "mutableRule")) or "none"
     source = _row_value(row, "source", _row_value(row, "stagingPath", _row_value(row, "staging_path", ""))) or "unknown"
-    default = default_action({
+    default = initial_default({
         "status": status,
         "domain": info.get("domain"),
         "baseline": baseline,
         "backup": _row_value(row, "backup", "missing"),
         "blocked": bool(_row_value(row, "blocked", False)),
+        "matchedRule": _row_value(row, "matchedRule", _row_value(row, "matched_rule")),
+        "ruleDefaultAction": _row_value(row, "ruleDefaultAction", _row_value(row, "default_action")),
     })
     label = ACTION_LABELS.get(default, "Blocked") if default else "Blocked (no default action)"
     if status == "new_unmanaged":
@@ -344,7 +357,7 @@ def row_tooltip(row: Any) -> str:
         f"What happened: {what}",
         f"Owner: {owner}",
         f"Baseline: {'yes' if baseline else 'no'}; Backup: {backup_desc}",
-        f"Method: {method}; st_ino={st_ino}; st_dev={st_dev}; st_nlink={st_nlink}",
+        f"Method: {method}; st_ino={st_ino}; st_dev={st_dev}; Deploy nlink: {deploy_nlink}; Live nlink: {live_nlink}",
         f"Rule: {rule}; Source: {source}",
     ]
     if method == "copy" and _row_value(row, "fallbackReason", None):
@@ -743,6 +756,12 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
     st_nlink = row.get("st_nlink", row.get("nlinkAfterDeploy", old_entry.get("nlinkAfterDeploy")))
     st_ino = row.get("st_ino", row.get("inode", old_entry.get("inode")))
     st_dev = row.get("st_dev", row.get("dev", old_entry.get("dev")))
+    deploy_nlink = old_entry.get("nlinkAfterDeploy")
+    if deploy_nlink is None:
+        deploy_nlink = row.get("deployNlink", row.get("nlinkAfterDeploy"))
+    live_nlink = row.get("st_nlink")
+    if status == "deleted_runtime":
+        live_nlink = 0
     backup = row.get("backup")
     if backup is None:
         backup = "missing"
@@ -757,6 +776,8 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         "st_nlink": st_nlink,
         "st_ino": st_ino,
         "st_dev": st_dev,
+        "deploy_nlink": deploy_nlink,
+        "live_nlink": live_nlink,
     })
     return ExternalRowModel(
         key=str(row.get("key", "")),
@@ -775,7 +796,7 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         fallback_warnings=tuple(str(x) for x in _safe_list(row.get("fallbackWarnings"))),
         in_mod_folder=bool(row.get("stagingInModFolder")),
         matched_rule=row.get("matchedRule"),
-        default_action=(row.get("ruleDefaultAction") or _row_default_action(row)),
+        default_action=(row.get("ruleDefaultAction") if row.get("matchedRule") else _row_default_action(row)),
         domain=info["domain"],
         framework_tag=info["frameworkTag"],
         proof=proof_token(normalized),
@@ -786,6 +807,8 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         st_ino=st_ino,
         st_dev=st_dev,
         st_nlink=st_nlink,
+        deploy_nlink=deploy_nlink,
+        live_nlink=live_nlink,
         sha256=row.get("targetSha256") or row.get("sha256"),
         mutable_rule=mutable_rule,
         source=str(row.get("stagingPath") or row.get("staging_path") or ""),

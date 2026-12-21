@@ -8,7 +8,7 @@ try:
         QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
         QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
         QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-        QAbstractItemView,
+        QAbstractItemView, QStyleOptionComboBox,
     )
     from PySide6.QtCore import (
         Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -25,7 +25,7 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-            QAbstractItemView,
+            QAbstractItemView, QStyleOptionComboBox,
         )
         from PyQt6.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -41,7 +41,7 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QAction, QScrollArea, QTableView, QSplitter, QStyledItemDelegate,
-            QHeaderView, QAbstractItemView,
+            QHeaderView, QAbstractItemView, QStyleOptionComboBox,
         )
         from PyQt5.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -84,6 +84,20 @@ FORM_DONT_WRAP = getattr(_FORM_WRAP, "DontWrapRows", None)
 _SIZE_POLICY = getattr(QSizePolicy, "Policy", QSizePolicy)
 SIZE_POLICY_EXPANDING = getattr(_SIZE_POLICY, "Expanding")
 SIZE_POLICY_MINIMUM_EXPANDING = getattr(_SIZE_POLICY, "MinimumExpanding")
+_EDIT_TRIGGER = getattr(QAbstractItemView, "EditTrigger", QAbstractItemView)
+_EDIT_CURRENT_CHANGED = getattr(_EDIT_TRIGGER, "CurrentChanged")
+_EDIT_SELECTED_CLICKED = getattr(_EDIT_TRIGGER, "SelectedClicked")
+_EDIT_DOUBLE_CLICKED = getattr(_EDIT_TRIGGER, "DoubleClicked")
+_EDIT_KEY_PRESSED = getattr(_EDIT_TRIGGER, "EditKeyPressed")
+EDIT_TRIGGERS_SINGLE_CLICK = (
+    _EDIT_CURRENT_CHANGED | _EDIT_SELECTED_CLICKED | _EDIT_DOUBLE_CLICKED | _EDIT_KEY_PRESSED
+)
+_TEXT_ELIDE = getattr(Qt, "TextElideMode", Qt)
+ELIDE_MIDDLE = getattr(_TEXT_ELIDE, "ElideMiddle")
+_STYLE_CONTROL = getattr(QStyle, "ControlElement", QStyle)
+STYLE_CE_COMBOBOX = getattr(_STYLE_CONTROL, "CE_ComboBox")
+_STYLE_PRIMITIVE = getattr(QStyle, "PrimitiveElement", QStyle)
+STYLE_PE_INDICATOR_ARROW_DOWN = getattr(_STYLE_PRIMITIVE, "PE_IndicatorArrowDown")
 
 __all__ = [
     "QT_NAME", "QDialog", "QVBoxLayout", "QHBoxLayout", "QFormLayout", "QGridLayout",
@@ -101,4 +115,6 @@ __all__ = [
     "USER_ROLE", "HORIZONTAL", "SELECT_ROWS", "EXTENDED_SELECTION", "ASCENDING_ORDER",
     "DESCENDING_ORDER", "FORM_ALL_NON_FIXED", "FORM_DONT_WRAP",
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
+    "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "ELIDE_MIDDLE",
+    "STYLE_CE_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN",
 ]

@@ -99,12 +99,80 @@ class ReviewTableModelTests(unittest.TestCase):
              "status": "runtime_modified", "method": "copy", "legacyKeepMapped": True,
              "ruleDefaultAction": "overwrite"},
         ])
-        self.assertIn("overwrite staging", data.cell(0, 6))
+        self.assertIn("Overwrite staging", data.cell(0, 6))
         self.assertIn("Capture to overwrite", data.cell(1, 6))
-        self.assertIn("Legacy rule:", data.cell(2, 6))
-        self.assertIn("Keep Deleted -> Overwrite (modified)", data.cell(2, 6))
+        self.assertIn("(legacy rule)", data.cell(2, 6))
+        detail = data.consequence_detail(data.row_for_index(2))
+        self.assertIn("Legacy rule:", detail)
+        self.assertIn("Keep Deleted -> Overwrite (modified)", detail)
         self.assertIn("What happened:", data.tooltip(0))
         self.assertIn("NEW · untracked", data.cell(1, 4))
+
+    def test_deleted_runtime_rows_default_to_reuse_not_keep(self):
+        row = {"key": "r6/x.ini", "path": "r6/x.ini", "status": "deleted_runtime",
+               "matchedRule": None, "ruleDefaultAction": "keep"}
+        data = ReviewTableData([row])
+        self.assertEqual(data.action(data.rows[0]), "reuse")
+        self.assertEqual(data.action_label(data.rows[0]), "Reuse Staged File")
+        sticky = {"key": "r6/y.ini", "path": "r6/y.ini", "status": "deleted_runtime",
+                  "matchedRule": "keep-deleted", "ruleDefaultAction": "keep"}
+        sticky_data = ReviewTableData([sticky])
+        self.assertEqual(sticky_data.action(sticky_data.rows[0]), "keep")
+        self.assertEqual(sticky_data.action_label(sticky_data.rows[0]), "Keep Deleted")
+
+    def test_flags_editable_action_column_only(self):
+        from controller.review_model import ACTION_COLUMN, COLUMNS, is_editable_column
+
+        editable = [column for column in range(len(COLUMNS)) if is_editable_column(column)]
+        self.assertEqual(editable, [ACTION_COLUMN])
+        source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("if index.isValid() and is_editable_column(index.column())", source)
+
+    def test_bulk_scope_defaults_to_selected_rows(self):
+        from controller.review_model import DEFAULT_BULK_SCOPE
+
+        self.assertEqual(DEFAULT_BULK_SCOPE, "selected")
+        data = ReviewTableData([{"key": "a", "path": "r6/a.ini", "status": "runtime_modified"}])
+        self.assertEqual(data.scope_indices(DEFAULT_BULK_SCOPE, selected=[0], visible=[]), [0])
+        source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("self.scope_combo.setCurrentIndex(max(0, self.scope_combo.findData(DEFAULT_BULK_SCOPE)))", source)
+
+    def test_filter_chip_labels_escape_ampersands(self):
+        from controller.domains import DOMAINS, LOGS_EPHEMERAL
+        from controller.review_model import chip_label
+
+        self.assertEqual(chip_label(LOGS_EPHEMERAL), "Logs && Ephemeral")
+        for domain in DOMAINS:
+            self.assertNotIn(" & ", chip_label(domain))
+            if "&" in domain:
+                self.assertIn("&&", chip_label(domain))
+        source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("chip.setText(chip_label(domain))", source)
+        self.assertIn("chip.setText(chip_label(state_name))", source)
+
+    def test_overview_backup_and_nlink_fields(self):
+        from controller.review_model import overview_fields
+        from controller.ui_format import row_tooltip
+
+        row = {"key": "r6/deleted.ini", "path": "r6/deleted.ini", "status": "deleted_runtime",
+               "baseline": False, "backup": "missing", "st_nlink": 2, "nlinkAfterDeploy": 2,
+               "deploy_nlink": 2, "live_nlink": 0}
+        fields = overview_fields(row)
+        self.assertEqual(fields["Backup"], "n/a (not baseline)")
+        self.assertEqual(fields["Deploy nlink"], "2")
+        self.assertEqual(fields["Live nlink"], "0 (missing)")
+        tooltip = row_tooltip(row)
+        self.assertIn("Baseline: no; Backup: n/a (not baseline)", tooltip)
+        self.assertIn("Deploy nlink: 2", tooltip)
+        self.assertIn("Live nlink: 0 (missing)", tooltip)
+
+    def test_review_dialog_contract_source(self):
+        source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn('setWindowTitle("External Changes Review")', source)
+        self.assertIn("setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)", source)
+        self.assertIn("setTextElideMode(ELIDE_MIDDLE)", source)
+        self.assertIn("drawControl(CE_ComboBox", source)
+        self.assertIn("PE_IndicatorArrowDown", source)
 
 
 if __name__ == "__main__":

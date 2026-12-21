@@ -8,13 +8,18 @@ from ..qt_compat import (
     DECORATION_ROLE,
     DISPLAY_ROLE,
     EDIT_ROLE,
+    EDIT_TRIGGERS_SINGLE_CLICK,
+    ELIDE_MIDDLE,
     EXTENDED_SELECTION,
     FORM_ALL_NON_FIXED,
     FORM_DONT_WRAP,
     HORIZONTAL,
     SELECT_ROWS,
+    STYLE_CE_COMBOBOX,
+    STYLE_PE_INDICATOR_ARROW_DOWN,
     TEXT_SELECTABLE_BY_MOUSE,
     TOOLTIP_ROLE,
+    TOOL_BUTTON_TEXT_BESIDE_ICON,
     USER_ROLE,
     QAbstractTableModel,
     QComboBox,
@@ -38,6 +43,7 @@ from ..qt_compat import (
     QSortFilterProxyModel,
     QSplitter,
     QStyle,
+    QStyleOptionComboBox,
     QStyledItemDelegate,
     QTableView,
     QToolButton,
@@ -47,7 +53,16 @@ from ..qt_compat import (
 )
 from .domains import DOMAINS, LOGS_EPHEMERAL
 from .external_rules import format_rule_lines, load_rules, parse_rule_lines, save_rules
-from .review_model import ACTION_COLUMN, COLUMNS, STATE_CHIPS, ReviewTableData
+from .review_model import (
+    ACTION_COLUMN,
+    COLUMNS,
+    DEFAULT_BULK_SCOPE,
+    STATE_CHIPS,
+    ReviewTableData,
+    chip_label,
+    is_editable_column,
+    overview_fields,
+)
 from .review_state import (
     ACTION_LABELS,
     MAPPED_LABEL,
@@ -56,6 +71,9 @@ from .review_state import (
     choices_for,
 )
 from .ui_format import PreviewModel, ResultModel, _format_mtime, build_domain_badges
+
+CE_ComboBox = STYLE_CE_COMBOBOX
+PE_IndicatorArrowDown = STYLE_PE_INDICATOR_ARROW_DOWN
 
 
 def standard_icon(widget, name: str) -> QIcon:
@@ -139,7 +157,7 @@ class ReviewTableModel(QAbstractTableModel):
 
     def flags(self, index):
         base = super().flags(index)
-        if index.isValid() and index.column() == ACTION_COLUMN and self.data_obj.action_choices(index.row()):
+        if index.isValid() and is_editable_column(index.column()):
             return base | _ITEM_IS_EDITABLE
         return base
 
@@ -209,6 +227,33 @@ class ReviewActionDelegate(QStyledItemDelegate):
             editor.addItem(ACTION_LABELS.get(action, action), action)
         return editor
 
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if not index.isValid() or not is_editable_column(index.column()):
+            return
+        widget = getattr(option, "widget", None)
+        style = widget.style() if widget is not None else None
+        if style is None:
+            return
+        combo = QStyleOptionComboBox()
+        combo.rect = option.rect.adjusted(1, 1, -1, -1)
+        combo.palette = option.palette
+        combo.state = option.state
+        combo.currentText = str(index.data(DISPLAY_ROLE) or "")
+        combo.editable = False
+        try:
+            style.drawControl(CE_ComboBox, combo, painter, widget)
+        except Exception:
+            arrow_rect = option.rect.adjusted(option.rect.width() - 18, 0, -4, 0)
+            arrow = QStyleOptionComboBox()
+            arrow.rect = arrow_rect
+            arrow.palette = option.palette
+            arrow.state = option.state
+            try:
+                style.drawPrimitive(PE_IndicatorArrowDown, arrow, painter, widget)
+            except Exception:
+                pass
+
     def setEditorData(self, editor, index):
         row = self.data_obj.row_by_key(index.data(USER_ROLE))
         current = self.data_obj.action(row) if row is not None else None
@@ -233,7 +278,7 @@ class ReviewDialog(QDialog):
         raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
         self.data = ReviewTableData(raw_rows)
         self.review_state = self.data.state
-        self.setWindowTitle("Cyberpunk 2077 File Drift")
+        self.setWindowTitle("External Changes Review")
         self.resize(1040, 660)
         layout = QVBoxLayout(self)
 
@@ -256,20 +301,24 @@ class ReviewDialog(QDialog):
         self.domain_chips = {}
         for domain in DOMAINS:
             chip = QToolButton()
-            chip.setText(domain)
+            chip.setText(chip_label(domain))
             chip.setCheckable(True)
             chip.setChecked(domain != LOGS_EPHEMERAL)
             chip.setToolTip(f"Filter {domain} rows")
+            chip.toggled.connect(lambda checked, c=chip: self._style_chip(c, checked))
             chip.toggled.connect(self._update_filter)
+            self._style_chip(chip, chip.isChecked())
             chip_row.addWidget(chip)
             self.domain_chips[domain] = chip
         self.state_chips = {}
         for state_name in STATE_CHIPS:
             chip = QToolButton()
-            chip.setText(state_name)
+            chip.setText(chip_label(state_name))
             chip.setCheckable(True)
             chip.setToolTip(f"Filter {state_name} rows")
+            chip.toggled.connect(lambda checked, c=chip: self._style_chip(c, checked))
             chip.toggled.connect(self._update_filter)
+            self._style_chip(chip, False)
             chip_row.addWidget(chip)
             self.state_chips[state_name] = chip
         self.search_edit = QLineEdit()
@@ -285,6 +334,8 @@ class ReviewDialog(QDialog):
         self.table.setSelectionMode(EXTENDED_SELECTION)
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
+        self.table.setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)
+        self.table.setTextElideMode(ELIDE_MIDDLE)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setItemDelegateForColumn(
@@ -296,6 +347,7 @@ class ReviewDialog(QDialog):
         self.proxy.setSourceModel(self.qt_model)
         self.table.setModel(self.proxy)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self._configure_columns()
         self.table.selectionModel().currentRowChanged.connect(self._update_details)
         self.table.selectionModel().selectionChanged.connect(self._refresh_footer)
 
@@ -306,7 +358,7 @@ class ReviewDialog(QDialog):
         form.setLabelAlignment(ALIGN_RIGHT)
         for key in (
             "Path", "Domain", "State", "Owner", "Baseline", "Backup",
-            "Method", "st_ino", "st_dev", "st_nlink", "Hardlink rule", "Rule",
+            "Method", "st_ino", "st_dev", "Deploy nlink", "Live nlink", "Hardlink rule", "Rule",
             "Source", "Planned effect",
         ):
             value = QLabel("-")
@@ -343,7 +395,7 @@ class ReviewDialog(QDialog):
             ("All rows", "all"),
         ):
             self.scope_combo.addItem(label, value)
-        self.scope_combo.setCurrentIndex(1)
+        self.scope_combo.setCurrentIndex(max(0, self.scope_combo.findData(DEFAULT_BULK_SCOPE)))
         bulk.addWidget(self.scope_combo)
         self.bulk_buttons = {}
         for label, action, confirm in (
@@ -387,6 +439,32 @@ class ReviewDialog(QDialog):
         self._update_filter()
         self._refresh_footer()
         self._select_first_row()
+
+    def _style_chip(self, chip, checked):
+        chip.setToolButtonStyle(TOOL_BUTTON_TEXT_BESIDE_ICON)
+        chip.setIcon(standard_icon(chip, "SP_DialogApplyButton") if checked else QIcon())
+
+    def _configure_columns(self):
+        header = self.table.horizontalHeader()
+        metrics = self.table.fontMetrics()
+
+        def measure(text):
+            text = str(text or "")
+            advance = getattr(metrics, "horizontalAdvance", None)
+            return advance(text) if advance is not None else metrics.width(text)
+
+        def width(samples, minimum):
+            return max([minimum] + [measure(sample) + 34 for sample in samples])
+
+        rows = self.data.rows
+        self.table.setColumnWidth(0, 430)
+        self.table.setColumnWidth(1, width(DOMAINS, 190))
+        self.table.setColumnWidth(2, width(list(STATUS_LABELS.values()), 150))
+        self.table.setColumnWidth(3, width([str(row.get("owner") or row.get("mod") or "") for row in rows], 130))
+        self.table.setColumnWidth(4, width([str(row.get("proof") or "") for row in rows], 120))
+        self.table.setColumnWidth(5, width(list(ACTION_LABELS.values()) + ["Blocked"], 165))
+        self.table.setColumnWidth(6, 210)
+        header.setStretchLastSection(True)
 
     @staticmethod
     def _rows_from_model(model):
@@ -446,7 +524,7 @@ class ReviewDialog(QDialog):
         return rows
 
     def _scope_rows(self):
-        scope = self.scope_combo.currentData() or "visible"
+        scope = self.scope_combo.currentData() or DEFAULT_BULK_SCOPE
         return self.data.scope_indices(
             scope, selected=self._selected_source_rows(), visible=self._visible_source_rows()
         )
@@ -488,17 +566,19 @@ class ReviewDialog(QDialog):
         row = self.data.row_for_index(source_row)
         if row is None:
             return
+        overview = overview_fields(row)
         info = {
             "Path": row.get("path") or row.get("key") or "-",
             "Domain": row.get("domain") or "-",
             "State": STATUS_LABELS.get(str(row.get("status")), str(row.get("status") or "-")),
             "Owner": row.get("owner") or row.get("mod") or "Unmanaged",
-            "Baseline": "yes" if row.get("baseline") else "no",
-            "Backup": row.get("backup") or "missing",
+            "Baseline": overview["Baseline"],
+            "Backup": overview["Backup"],
             "Method": row.get("method") or "hardlink",
             "st_ino": str(row.get("st_ino", row.get("inode", "unknown"))),
             "st_dev": str(row.get("st_dev", row.get("dev", "unknown"))),
-            "st_nlink": str(row.get("st_nlink", row.get("nlinkAfterDeploy", "unknown"))),
+            "Deploy nlink": overview["Deploy nlink"],
+            "Live nlink": overview["Live nlink"],
             "Hardlink rule": (
                 "In-place edits reflect directly in staging and are not flagged as drift."
                 if str(row.get("method") or "hardlink") != "copy"
@@ -506,7 +586,7 @@ class ReviewDialog(QDialog):
             ),
             "Rule": row.get("mutableRule") or row.get("mutable_rule") or "none",
             "Source": row.get("stagingPath") or row.get("source") or "unknown",
-            "Planned effect": self.data.consequence(row),
+            "Planned effect": self.data.consequence_detail(row),
         }
         for key, label in self.detail_labels.items():
             label.setText(str(info.get(key, "-")))
