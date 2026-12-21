@@ -15,6 +15,7 @@ from ..qt_compat import (
     FORM_DONT_WRAP,
     HORIZONTAL,
     SELECT_ROWS,
+    STYLE_CC_COMBOBOX,
     STYLE_CE_COMBOBOX,
     STYLE_PE_INDICATOR_ARROW_DOWN,
     TEXT_SELECTABLE_BY_MOUSE,
@@ -73,6 +74,7 @@ from .review_state import (
 from .ui_format import PreviewModel, ResultModel, _format_mtime, build_domain_badges
 
 CE_ComboBox = STYLE_CE_COMBOBOX
+CC_ComboBox = STYLE_CC_COMBOBOX
 PE_IndicatorArrowDown = STYLE_PE_INDICATOR_ARROW_DOWN
 
 
@@ -242,17 +244,23 @@ class ReviewActionDelegate(QStyledItemDelegate):
         combo.currentText = str(index.data(DISPLAY_ROLE) or "")
         combo.editable = False
         try:
-            style.drawControl(CE_ComboBox, combo, painter, widget)
+            if CC_ComboBox is not None and hasattr(style, "drawComplexControl"):
+                style.drawComplexControl(CC_ComboBox, combo, painter, widget)
+            elif CE_ComboBox is not None:
+                style.drawControl(CE_ComboBox, combo, painter, widget)
+            else:
+                raise AttributeError("Qt combo style control unavailable")
         except Exception:
             arrow_rect = option.rect.adjusted(option.rect.width() - 18, 0, -4, 0)
             arrow = QStyleOptionComboBox()
             arrow.rect = arrow_rect
             arrow.palette = option.palette
             arrow.state = option.state
-            try:
-                style.drawPrimitive(PE_IndicatorArrowDown, arrow, painter, widget)
-            except Exception:
-                pass
+            if PE_IndicatorArrowDown is not None:
+                try:
+                    style.drawPrimitive(PE_IndicatorArrowDown, arrow, painter, widget)
+                except Exception:
+                    pass
 
     def setEditorData(self, editor, index):
         row = self.data_obj.row_by_key(index.data(USER_ROLE))

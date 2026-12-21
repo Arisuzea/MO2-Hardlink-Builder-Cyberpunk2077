@@ -68,6 +68,18 @@ EDIT_ROLE = getattr(_ITEM_DATA_ROLE, "EditRole")
 TOOLTIP_ROLE = getattr(_ITEM_DATA_ROLE, "ToolTipRole")
 DECORATION_ROLE = getattr(_ITEM_DATA_ROLE, "DecorationRole")
 USER_ROLE = getattr(_ITEM_DATA_ROLE, "UserRole")
+
+
+def _enum_value(owner, enum_name, member, default=None):
+    enum = getattr(owner, enum_name, None) if enum_name else None
+    if enum is not None:
+        value = getattr(enum, member, None)
+        if value is not None:
+            return value
+    value = getattr(owner, member, None)
+    if value is not None:
+        return value
+    return default
 _ORIENTATION = getattr(Qt, "Orientation", Qt)
 HORIZONTAL = getattr(_ORIENTATION, "Horizontal")
 _SELECTION_BEHAVIOR = getattr(QAbstractItemView, "SelectionBehavior", QAbstractItemView)
@@ -84,20 +96,17 @@ FORM_DONT_WRAP = getattr(_FORM_WRAP, "DontWrapRows", None)
 _SIZE_POLICY = getattr(QSizePolicy, "Policy", QSizePolicy)
 SIZE_POLICY_EXPANDING = getattr(_SIZE_POLICY, "Expanding")
 SIZE_POLICY_MINIMUM_EXPANDING = getattr(_SIZE_POLICY, "MinimumExpanding")
-_EDIT_TRIGGER = getattr(QAbstractItemView, "EditTrigger", QAbstractItemView)
-_EDIT_CURRENT_CHANGED = getattr(_EDIT_TRIGGER, "CurrentChanged")
-_EDIT_SELECTED_CLICKED = getattr(_EDIT_TRIGGER, "SelectedClicked")
-_EDIT_DOUBLE_CLICKED = getattr(_EDIT_TRIGGER, "DoubleClicked")
-_EDIT_KEY_PRESSED = getattr(_EDIT_TRIGGER, "EditKeyPressed")
+_EDIT_CURRENT_CHANGED = _enum_value(QAbstractItemView, "EditTrigger", "CurrentChanged", 0)
+_EDIT_SELECTED_CLICKED = _enum_value(QAbstractItemView, "EditTrigger", "SelectedClicked", 0)
+_EDIT_DOUBLE_CLICKED = _enum_value(QAbstractItemView, "EditTrigger", "DoubleClicked", 0)
+_EDIT_KEY_PRESSED = _enum_value(QAbstractItemView, "EditTrigger", "EditKeyPressed", 0)
 EDIT_TRIGGERS_SINGLE_CLICK = (
     _EDIT_CURRENT_CHANGED | _EDIT_SELECTED_CLICKED | _EDIT_DOUBLE_CLICKED | _EDIT_KEY_PRESSED
 )
-_TEXT_ELIDE = getattr(Qt, "TextElideMode", Qt)
-ELIDE_MIDDLE = getattr(_TEXT_ELIDE, "ElideMiddle")
-_STYLE_CONTROL = getattr(QStyle, "ControlElement", QStyle)
-STYLE_CE_COMBOBOX = getattr(_STYLE_CONTROL, "CE_ComboBox")
-_STYLE_PRIMITIVE = getattr(QStyle, "PrimitiveElement", QStyle)
-STYLE_PE_INDICATOR_ARROW_DOWN = getattr(_STYLE_PRIMITIVE, "PE_IndicatorArrowDown")
+ELIDE_MIDDLE = _enum_value(Qt, "TextElideMode", "ElideMiddle", 3)
+STYLE_CE_COMBOBOX = _enum_value(QStyle, "ControlElement", "CE_ComboBox", None)
+STYLE_CC_COMBOBOX = _enum_value(QStyle, "ComplexControl", "CC_ComboBox", None)
+STYLE_PE_INDICATOR_ARROW_DOWN = _enum_value(QStyle, "PrimitiveElement", "PE_IndicatorArrowDown", None)
 
 __all__ = [
     "QT_NAME", "QDialog", "QVBoxLayout", "QHBoxLayout", "QFormLayout", "QGridLayout",
@@ -116,5 +125,5 @@ __all__ = [
     "DESCENDING_ORDER", "FORM_ALL_NON_FIXED", "FORM_DONT_WRAP",
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
     "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "ELIDE_MIDDLE",
-    "STYLE_CE_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN",
+    "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN",
 ]

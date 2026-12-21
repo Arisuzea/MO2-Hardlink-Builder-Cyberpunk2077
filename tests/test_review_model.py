@@ -171,7 +171,7 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn('setWindowTitle("External Changes Review")', source)
         self.assertIn("setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)", source)
         self.assertIn("setTextElideMode(ELIDE_MIDDLE)", source)
-        self.assertIn("drawControl(CE_ComboBox", source)
+        self.assertIn("drawComplexControl(CC_ComboBox", source)
         self.assertIn("PE_IndicatorArrowDown", source)
 
 
