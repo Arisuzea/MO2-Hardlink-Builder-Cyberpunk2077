@@ -16,7 +16,7 @@ from .baseline import (
     prune_empty_dirs,
     scan_game_tree,
 )
-from .path_utils import ensure_long_path, is_same_file, normalize_key
+from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_file, normalize_key
 from .scanner import link_method_for_key
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -163,7 +163,7 @@ def verify_backup_file(path: Path, binfo: dict):
 
 def remove_redundant_game_link(game_link: Path, overwrite_file: Path) -> bool:
     """Unlink the game link only when it still shares overwrite's file identity."""
-    if not overwrite_file.is_file() or not is_same_file(game_link, overwrite_file):
+    if not long_is_file(overwrite_file) or not is_same_file(game_link, overwrite_file):
         return False
     remove_file(game_link)
     return True
@@ -236,10 +236,10 @@ class RestoreEngine:
             if overwrite_owned:
                 backup = reports_dir / f"runtime-replaced-{stamp}" / rel_target
                 backup.parent.mkdir(parents=True, exist_ok=True)
-                if ow_dest.exists() and not is_same_file(target, ow_dest):
+                if long_exists(ow_dest) and not is_same_file(target, ow_dest):
                     make_writable(ow_dest)
                     shutil.copy2(ensure_long_path(ow_dest), ensure_long_path(backup))
-                if ow_dest.exists() and is_same_file(target, ow_dest):
+                if long_exists(ow_dest) and is_same_file(target, ow_dest):
                     remove_file(target)
                 else:
                     make_writable(target)
@@ -287,9 +287,9 @@ class RestoreEngine:
         baseline_keys = set((baseline or {}).get("files") or {})
         for key, info in entries.items():
             target = self.game_root / info.get("preferredPath", info.get("preferred_path", key))
-            if not target.exists():
+            if not long_exists(target):
                 continue
-            if not target.is_file():
+            if not long_is_file(target):
                 result["identity_conflicts"].append(key)
                 continue
             if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
@@ -310,7 +310,7 @@ class RestoreEngine:
                 result["planned_capture"].append(key)
         for rel, gen in generated.items():
             target = self.game_root / gen.get("preferredPath", rel)
-            if not target.is_file():
+            if not long_is_file(target):
                 continue
             expected = gen.get("sha256")
             if not expected:
@@ -335,7 +335,7 @@ class RestoreEngine:
                 continue
             verified_backups.add(key)
             target = self.game_root / binfo.get("preferredPath", key)
-            if not target.exists():
+            if not long_exists(target):
                 result["planned_restore"].append(key)
         if baseline is None:
             result["sweep_skipped"] = "baseline-missing"
@@ -349,7 +349,7 @@ class RestoreEngine:
                 for rel, key in untracked:
                     src = self.game_root / rel
                     dst = self.overwrite_dir / rel
-                    if dst.exists():
+                    if long_exists(dst):
                         if is_same_file(src, dst):
                             result["planned_remove"].append(key)
                         else:
@@ -424,9 +424,9 @@ class RestoreEngine:
         # 1. Remove deployed entries when their identity still matches.
         for key, info in entries.items():
             target = self.game_root / info.get("preferredPath", info.get("preferred_path", key))
-            if not target.exists():
+            if not long_exists(target):
                 continue
-            if not target.is_file():
+            if not long_is_file(target):
                 result["identity_conflicts"].append(key)
                 continue
             if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
@@ -477,7 +477,7 @@ class RestoreEngine:
         for rel, gen in generated.items():
             target = self.game_root / gen.get("preferredPath", rel)
             expected = gen.get("sha256")
-            if target.is_file():
+            if long_is_file(target):
                 if not expected:
                     result["protected_blocked"].append(rel)
                     result["identity_conflicts"].append(rel)
@@ -486,7 +486,7 @@ class RestoreEngine:
                 if actual != expected:
                     ow_dest = self.overwrite_dir / rel
                     ow_dest.parent.mkdir(parents=True, exist_ok=True)
-                    if ow_dest.exists() and sha256_file(ow_dest) != actual:
+                    if long_exists(ow_dest) and sha256_file(ow_dest) != actual:
                         conflict = recovery_root / rel
                         conflict.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(ensure_long_path(target), ensure_long_path(conflict))
@@ -497,14 +497,14 @@ class RestoreEngine:
                 result["generated_removed"] += 1
                 remember_parents(target)
             ow_dest = self.overwrite_dir / rel
-            if ow_dest.is_file() and expected and sha256_file(ow_dest) == expected:
+            if long_is_file(ow_dest) and expected and sha256_file(ow_dest) == expected:
                 remove_file(ow_dest)
                 result.setdefault("generated_overwrite_removed", 0)
                 result["generated_overwrite_removed"] += 1
             recovery = gen.get("overwriteRecovery")
             if recovery:
                 saved = self.state_dir / recovery
-                if saved.is_file():
+                if long_is_file(saved):
                     ow_dest.parent.mkdir(parents=True, exist_ok=True)
                     move_path(saved, ow_dest)
 
@@ -515,9 +515,9 @@ class RestoreEngine:
             target = self.game_root / target_rel
             backup_rel = binfo.get("backupPath") or f"backups/{key}"
             backup_file = self.state_dir / backup_rel
-            if not backup_file.is_file():
+            if not long_is_file(backup_file):
                 continue
-            if target.exists():
+            if long_exists(target):
                 result["retained_backups"].append(key)
                 continue
             move_path(backup_file, target)
@@ -558,7 +558,7 @@ class RestoreEngine:
                     result["samefile_skipped"].append(key)
             else:
                 result["overwrite_conflicts"].append(rel)
-                if not src.exists():
+                if not long_exists(src):
                     remember_runtime_parent(src)
 
         # 5. Remove empty directories created by deploy or runtime, never baseline dirs.

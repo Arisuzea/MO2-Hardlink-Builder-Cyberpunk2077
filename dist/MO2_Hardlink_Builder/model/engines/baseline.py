@@ -7,7 +7,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from ..state import atomic_write_json, now_iso, read_json
-from .path_utils import ensure_long_path, is_same_file, normalize_key
+from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_dir, normalize_key
 
 BASELINE_FILE = "clean_baseline.json"
 SCHEMA_VERSION = 2
@@ -107,7 +107,7 @@ def exe_fingerprint(game_root, game_executable):
 
 def is_link_or_junction(path) -> bool:
     try:
-        if os.path.islink(path):
+        if os.path.islink(ensure_long_path(path)):
             return True
         if os.name == "nt":
             st = os.lstat(ensure_long_path(path))
@@ -260,7 +260,7 @@ def move_collision_safe(src, dst, conflict_root, rel):
 
     src = Path(src)
     dst = Path(dst)
-    if not dst.exists():
+    if not long_exists(dst):
         move_path(src, dst)
         return "moved"
     if is_same_file(src, dst):
@@ -278,10 +278,10 @@ def prune_empty_dirs(game_root, candidate_dirs, baseline_dirs) -> int:
     for rel_dir in sorted(set(candidate_dirs), key=lambda p: p.count("/"), reverse=True):
         if normalize_key(rel_dir) + "/" in protected:
             continue
-        path = game_root / rel_dir
         try:
-            if path.is_dir() and not any(path.iterdir()):
-                path.rmdir()
+            target = Path(ensure_long_path(game_root / rel_dir))
+            if long_is_dir(target) and not any(target.iterdir()):
+                target.rmdir()
                 removed += 1
         except OSError:
             pass

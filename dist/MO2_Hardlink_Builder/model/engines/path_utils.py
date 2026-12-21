@@ -14,6 +14,18 @@ def ensure_long_path(path) -> str:
     return "\\\\?\\" + text
 
 
+def long_exists(path) -> bool:
+    return os.path.exists(ensure_long_path(path))
+
+
+def long_is_file(path) -> bool:
+    return os.path.isfile(ensure_long_path(path))
+
+
+def long_is_dir(path) -> bool:
+    return os.path.isdir(ensure_long_path(path))
+
+
 def normalize_key(rel_path) -> str:
     """Canonical game-relative key: forward slashes, no edges, lowercase."""
     return str(rel_path).replace("\\", "/").strip("/").lower()

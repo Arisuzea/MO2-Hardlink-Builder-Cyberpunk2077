@@ -5,7 +5,7 @@ import stat as stat_module
 from pathlib import Path
 
 from ..state import now_iso
-from .path_utils import ensure_long_path, normalize_key
+from .path_utils import ensure_long_path, long_is_dir, long_is_file, normalize_key
 
 ALLOWED_TOP_LEVEL = frozenset({"archive", "bin", "engine", "mods", "r6", "red4ext", "tools"})
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -89,7 +89,7 @@ def iter_mod_target_keys(mod_dir, harvest_filter):
     """Yield normalized target keys for files inside one mod folder."""
     mod_dir = Path(mod_dir)
     for root, dirs, files in os.walk(mod_dir, followlinks=False):
-        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+        dirs[:] = [d for d in dirs if not os.path.islink(ensure_long_path(os.path.join(root, d)))]
         for file_name in files:
             rel = (Path(root) / file_name).relative_to(mod_dir)
             _target, key, _reason = map_relative(rel.parts, file_name, harvest_filter)
@@ -99,7 +99,7 @@ def iter_mod_target_keys(mod_dir, harvest_filter):
 
 def collect_mod_keys(mods_dir, mod_name, harvest_filter) -> set:
     folder = Path(mods_dir) / mod_name
-    if not folder.is_dir():
+    if not long_is_dir(folder):
         return set()
     return set(iter_mod_target_keys(folder, harvest_filter))
 
@@ -136,7 +136,7 @@ def scan_profile(mods_dir, overwrite_dir, profile_dir, active_mods, harvest_filt
         try:
             walker = os.walk(folder, followlinks=False)
             for root, dirs, files in walker:
-                dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+                dirs[:] = [d for d in dirs if not os.path.islink(ensure_long_path(os.path.join(root, d)))]
                 for file_name in files:
                     full = Path(root) / file_name
                     rel = full.relative_to(folder)
@@ -169,20 +169,20 @@ def scan_profile(mods_dir, overwrite_dir, profile_dir, active_mods, harvest_filt
     for i, mod_name in enumerate(active_mods):
         load_order.append(mod_name)
         folder = mods_dir / mod_name
-        if not folder.is_dir():
+        if not long_is_dir(folder):
             if is_separator_name(mod_name):
                 separators += 1
             else:
                 missing_mods += 1
             continue
-        if is_separator_name(mod_name) or (folder / "mo2_separator.txt").is_file():
+        if is_separator_name(mod_name) or long_is_file(folder / "mo2_separator.txt"):
             separators += 1
             continue
         real_mods += 1
         scan_folder(folder, mod_name, i)
 
     load_order.append("Overwrite")
-    if overwrite_dir.is_dir():
+    if long_is_dir(overwrite_dir):
         scan_folder(overwrite_dir, "Overwrite", len(active_mods))
 
     total_bytes = sum(info["size"] for info in entries.values())
