@@ -16,6 +16,7 @@ for entry in (str(PLUGIN), str(PROJECT)):
 
 from tests.test_phase1 import Fixture, tree_hash  # noqa: E402
 from model.engines.scanner import link_method_for_key  # noqa: E402
+from model.engines.path_utils import ensure_long_path  # noqa: E402
 from controller import ui_format  # noqa: E402
 from controller.review_state import choices_for, default_action  # noqa: E402
 
@@ -281,6 +282,54 @@ class Phase28HardlinkTests(unittest.TestCase):
         self.assertIn("CP · fallback", fallback)
         modlist = ui_format.proof_tokens({"path": "archive/pc/mod/modlist.txt", "status": "runtime_modified"})
         self.assertEqual(modlist, ["GEN · modlist"])
+
+    def test_is_dirty_handles_long_source_path(self):
+        parts = ["r6", "tweaks"] + ["longsegment"] * 10 + ["payload.yaml"]
+        rel = "/".join(parts)
+        while len(str(self.f.mods / "ModA" / rel)) < 270:
+            parts.insert(2, "longsegment")
+            rel = "/".join(parts)
+        src = self.f.mods / "ModA" / rel
+        src.parent.mkdir(parents=True, exist_ok=True)
+        Path(ensure_long_path(src)).write_text("payload", encoding="utf-8")
+        self.assertGreaterEqual(len(str(src)), 260)
+        engine = self.f.engine()
+        result = engine.deploy()
+        self.assertEqual(result["state"], "Deployed")
+        manifest = engine.read_manifest()
+        self.assertGreaterEqual(len(manifest["entries"][rel]["source"]), 260)
+        target = self.f.game / rel
+        self.assertTrue(Path(ensure_long_path(target)).is_file())
+
+        calls = []
+        real = ensure_long_path
+
+        def record(path):
+            calls.append(Path(path))
+            return real(path)
+
+        with mock.patch("model.engines.deploy_engine.ensure_long_path", side_effect=record):
+            self.assertEqual(engine.status()["state"], "Deployed")
+        self.assertIn(src, calls)
+
+        restored = engine.restore()
+        self.assertEqual(restored["state"], "Clean")
+        self.assertFalse(Path(ensure_long_path(target)).exists())
+        self.assertTrue(Path(ensure_long_path(src)).is_file())
+
+    def test_dirty_status_reports_reason_and_toolbar_explains_zero_counts(self):
+        engine = self._deployed()
+        source = Path(engine.read_manifest()["entries"][RCF_KEY]["source"])
+        source.unlink()
+        status = engine.status()
+        self.assertEqual(status["state"], "Dirty")
+        self.assertIn("source_missing", status["dirtyReason"])
+        toolbar = ui_format.build_toolbar_state(
+            "Dirty", "Main", str(self.f.game), 0, 0, 0, 0, 0, "",
+            status["dirtyReason"],
+        )
+        self.assertIn("source_missing", toolbar.status_text)
+        self.assertIn("source_missing", toolbar.primary_tooltip)
 
 
 if __name__ == "__main__":
