@@ -1,0 +1,354 @@
+# Source
+
+Research date: 2026-12-21. All line numbers are 1-based against the files as read in this session.
+
+## Reference Checkout
+
+- Vortex repo: `https://github.com/Nexus-Mods/Vortex`
+- Vortex commit cloned shallow into `references/vortex`: `5e89845ceb5b760f1dfa13e69a827647a2cc0884` on `master`. Verified with `git rev-parse HEAD` and `git branch --show-current`.
+- Vortex trees used below are rooted at that commit; GitHub links resolve under `https://github.com/Nexus-Mods/Vortex/tree/5e89845ceb5b760f1dfa13e69a827647a2cc0884/`.
+- Root Builder local copy: `references/rootbuilder`, plugin version 5.1.1 (`references/rootbuilder/plugin/rootbuilder/core/rootbuilder_plugin.py:15-16`). Upstream links in code: `https://github.com/Kezyma/ModOrganizer-Plugins` (`references/rootbuilder/common/common_strings.py:146-148`), update feed `https://raw.githubusercontent.com/Kezyma/ModOrganizer-Plugins/main/directory/plugins/rootbuilder.json` (`rootbuilder_plugin.py:20-23`), Nexus page `https://www.nexusmods.com/skyrimspecialedition/mods/31720?tab=files` (`rootbuilder_plugin.py:20-23`).
+- Active plugin source: `dist/MO2_Hardlink_Builder/`, version 6.5.0 (`dist/MO2_Hardlink_Builder/__init__.py:10-11`, `dist/MO2_Hardlink_Builder/model/engines/deploy_engine.py:46-47`). Branch `feat/clean-baseline-sweep`, HEAD `604d3a9`.
+- Native app shell note: Vortex `AGENTS.md` is repo guidance; `docs/README.md` is its doc index. No Vortex app or test suite was executed.
+
+## Vortex Hardlink Activator And Deployment
+
+- `references/vortex/src/renderer/src/extensions/hardlink_activator/index.ts`
+  - `34-47` `DeploymentMethod` extends `LinkingDeployment`, id `hardlink_activator`, priority 5, fallback purge safe true.
+  - `49-70` description; same-partition and hardlink semantics.
+  - `72-205` `isSupported`: discovery, write-access check, `st.dev` same-drive check, canary file plus `fs.linkSync`, cleanup.
+  - `216-220` `postPurge` clears cached installation file set.
+  - `222-293` `purgeLinks`: walk staging, collect `entry.linkCount > 1` and `idStr`, walk deployment root, unlink entries with `linkCount > 1` and matching file id.
+  - `295-303` `linkFile`: `fs.linkAsync`; on `EEXIST` remove target and retry once.
+  - `305-307` `unlinkFile`: `fs.unlinkAsync`.
+  - `309-338` `isLink`: `nlink > 1` and `ino` equality; bigint fallback via `lstat`; `ENOENT` returns false.
+  - `340-342` `canRestore` true.
+- `references/vortex/src/renderer/src/extensions/mod_management/LinkingDeployment.ts`
+  - `43` `BACKUP_TAG = ".vortex_backup"`.
+  - `45-68` `isAbsent`, `backUpGameFile`: refuse if backup path already exists, else `fs.renameAsync`.
+  - `70-91` `IDeploymentContext`, `mapWithConcurrency`.
+  - `151-181` `prepare`: serialize with queue, capture previous deployment and new map, `clean` drops prior entries.
+  - `183-362` `finalize`: diff activation, remove/unlink changed, re-link added and changed with concurrency 50/100, record failures, post-link purge, release queue.
+  - `373-419` `activate`: walk mod source, map normalized rel path, store `relPath`, `source`, `target`, `time` (mtime*1000); blacklist skip.
+  - `421-443` `deactivate`: remove matching source from new deployment.
+  - `449-481` `purge`: call `purgeLinks`, `postLinkPurge`, tolerate `ENOENT`.
+  - `487-500` `getDeployedPath`, `isDeployed` (existence only).
+  - `502-607` `externalChanges`: stat source and destination, `srcdeleted`/`deleted`/`refchange`; `isLink` check; `valchange` branch commented out at `593-600`; `deduplicate` at `606`.
+  - `659-665` `stat` vs `statLink` (`statAsync`/`lstatAsync`).
+  - `667-693` `ensureDir` writes folder tag when directory cleaning uses tags.
+  - `695-717` `deduplicate`: deletion types win over other changes.
+  - `747-797` `removeDeployedFile`: unlink, optionally restore backup, delete prior entry on success, put entry back on failure.
+  - `799-840` `deployFile`: for a new link, check `isLink`; if not a link, `backUpGameFile`; then `linkFile`.
+  - `842-855` `diffActivation`: added, removed, sourceChanged (source field), contentChanged (time changed with same source).
+  - `857-971` `postLinkPurge`: remove tagged empty dirs, restore backups, prompts on restore errors.
+  - `973-1047` `restoreBackup`: rename `.vortex_backup` to target; on `EEXIST` prompt Keep Existing File / Restore Vortex Backup; on cancel confirm dialog.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/activationStore.ts`
+  - `31-46` `CURRENT_VERSION = 1`; manifest paths: `<deployPath>/vortex.deployment.[type.]json`, `<stagingPath>/vortex.deployment.[type.]json`, `<stagingPath>/vortex.deployment.[type.]msgpack`.
+  - `87-121` `readManifest`: JSON or msgpack decode, version loop through `format_1`, repair filter.
+  - `123-149` `isDeployedFile` mtime within 1000 ms; `filesStillDeployed` uses lstat, symlink or mtime presence.
+  - `151-170` `savePurgeLeftovers`.
+  - `172-188` `purgeDeployedFiles`: only unlink when mtime matches manifest time.
+  - `190-251` cross-instance purge text and `queryPurge` confirmation.
+  - `261-329` `getManifestImpl`: `ENOENT` returns empty; `EPERM` message; corrupt manifest tries binary backup then JSON backup; asks Restore from backup.
+  - `332-392` `confirmUnsafePurge`, `fallbackPurgeType`.
+  - `394-414` `fallbackPurge` loops mod paths.
+  - `416-420` `withActivationLock` queue.
+  - `422-461` `OwnManifest`, `readOwnManifest`, `ownDeployedFiles`.
+  - `476-509` `getManifest`.
+  - `511-554` `loadActivation`: other instance manifest triggers purge prompt, then empty activation.
+  - `556-622` `saveActivation`: JSON version 1 with `instance`, `deploymentMethod`, `gameId`, `deploymentTime`, `stagingPath`, `targetPath`, `files`; msgpack atomic sync backup; JSON atomic write; deletes manifest when empty.
+- `references/vortex/src/renderer/src/extensions/mod_management/types/IDeploymentMethod.ts`
+  - `8-42` `IFileChange` (`changeType`: refchange, valchange, deleted, srcdeleted; destTime/sourceTime).
+  - `44-72` `IDeployedFile` (`relPath`, `source`, `merged`, `target`, `time`); TODO for md5 hash at `70-71`.
+  - `99-332` `IDeploymentMethod` interface, `isFallbackPurgeSafe`, `externalChanges` contract at `301-314`.
+- `references/vortex/src/renderer/src/extensions/mod_management/types/IDeploymentManifest.ts:1-14` manifest fields: `version`, `instance`, `deploymentMethod`, `deploymentTime`, `stagingPath`, `gameId`, `targetPath`, `files`.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/manifest_formats/format_1.ts:3-16` v1 deserialize mapping.
+- `references/vortex/src/renderer/src/extensions/mod_management/types/IFileEntry.ts:1-18` `FileAction` and `IFileEntry`.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/deploy.ts`
+  - `150-217` `purgeMods`: chooses activator from manifest if present.
+  - `219-383` `purgeModsImpl`: progress notification, activation lock, `dealWithExternalChanges` at `328-335`, `activator.purge` loop, `saveLeftovers`, `postPurge`, state flags.
+  - `385-492` `purgeModsInPath`: path purge, progress, fallback purge.
+- `references/vortex/src/renderer/src/extensions/mod_management/index.ts`
+  - `662-1004` `genUpdateModDeployment`: activity notification, progress, `dealWithExternalChanges` at `857-866`, `doSortMods`, `doMergeMods`, `deployAllModTypes`, post events, failure notifications, cycle handling at `952-965`.
+  - `1225-1253` `onModsEnabled`: auto-deploy setting schedules debounced deploy.
+  - `1367-1442` `onNeedToDeploy`: `deployment-necessary` notification with Deploy/More actions.
+  - `2295` lazy dialog registration for `ExternalChangeDialog`.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/externalChanges.ts`
+  - `47-168` `applyFileActions`: groups by action, `drop` deletes deployed, `delete` deletes staging, `import` moves deployed to staging, removes dropped keys, emits content changes; `newest` resolves to drop/import by times at `62-67`.
+  - `170-191` `defaultAction`: refchange newest, valchange nop, deleted restore, srcdeleted import if staging folder exists else drop.
+  - `193-217` `classifyExternalChange`: merged, autoResolved, rest.
+  - `219-252` `fileEntry`, `changesBySource`, `changeToEntry`.
+  - `267-303` `checkForExternalChanges` calls activator.
+  - `305-325` `existingSourceFolders`.
+  - `327-422` `dealWithExternalChanges`: classify, auto vs user, `showExternalChanges` dialog dispatch, apply actions.
+- `references/vortex/src/renderer/src/extensions/mod_management/views/ExternalChangeDialog.tsx`
+  - `51-97` `possibleActions` per change type; labels Revert/Save/Use newer file.
+  - `132-192` modal render, groups, toggle Show individual files, Cancel/Confirm; `onHide={nop}` at `164`.
+  - `194-243` source view; sections omitted for valchange at `214,255`.
+  - `245-284` file view.
+  - `286-359` table rendering for source/file groups; staticElements, no showHeader for source.
+  - `402-468` source columns: Mod Name, File Count, inline Action select.
+  - `471-551` file columns: File Name, Mod, Staged file modified, Deployed file modified, inline Action select.
+  - `565-594` confirm deletion prompt when more than one `delete`.
+- `references/vortex/src/renderer/src/util/fs.ts`
+  - `120-122` `NUM_RETRIES = 5`, `RETRY_DELAY_MS = 100`, `RETRY_ERRORS`.
+  - `215-259` `unlockConfirm` lists locking processes and elevation option.
+  - `402-468` `errorRepeat`: retries retryable codes, busy/nospc/io/unknown dialogs, EPERM unlock/elevation.
+  - `764-786` `linkAsync`/`linkInt`.
+  - `792-830` `unlinkAsync`/`unlinkInt`; ENOENT success, EPERM directory check.
+  - `833-865` `renameAsync`/`renameInt`.
+  - `1163-1182` `makeFileWritableAsync` (Windows 0666 mode bits).
+  - `1250-1280` `forcePerm`: EPERM/EACCES chmod then UAC dialog/retry.
+- `references/vortex/src/renderer/src/util/fsAtomic.ts:12-85` `writeFileAtomic`: temp file, checksum, fsync, rename, retries; `102-149` `copyFileAtomic`.
+- `references/vortex/src/main/src/filesystem/backend.ts`
+  - `84-140` `move`: reject overwrite unless set, rename, EXDEV copy+delete.
+  - `446-463` `createLink`: `link(from, to)` or `symlink(from, to, null)`.
+- `references/vortex/src/main/src/filesystem/filesystem-impl.ts:154-161` `createLink` resolves paths then delegates.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/BlacklistSet.ts:27` file overrides map to relative paths.
+- `references/vortex/src/renderer/src/extensions/mod_management/util/destinationConflicts.ts` inspected via callers only; not read in full.
+
+## Vortex Conflict, Notification, And Status UI
+
+- `references/vortex/extensions/mod-dependency-manager/src/index.tsx`
+  - `349-461` `updateConflictInfo`: unresolved file conflict table text, warning notification id `mod-file-conflict`, unsolved count.
+  - `774-801` `showCycles`: error dialog listing cycles; click opens edit cycle graph.
+  - `803-817` `updateCycles`.
+  - `819-879` `generateLoadOrder`: cycle warning and notification.
+  - `1194-1261` debounced rule refresh and override update.
+  - `1525-1526` table attributes `loadOrder`, `dependencies`.
+  - `1552-1571` dialog registrations including `mod-conflict-editor`, `mod-cycle-graph`, `mod-fileoverride-editor`.
+  - `1601-1615` file override dialog dispatch.
+- `references/vortex/extensions/mod-dependency-manager/src/views/DependencyIcon.tsx:538-597` override and conflict icon buttons; conflict classes unsolved/solved/highlight; tooltips.
+- `references/vortex/extensions/mod-dependency-manager/src/views/ConflictEditor.tsx`
+  - `51-69` state: hideResolved, filterValue, rules.
+  - `213-237` filter input and empty placeholder.
+  - `241-322` footer buttons Clear Rules, Use Suggestions, Hide/Show Resolved, Cancel, Save; modal `size="xl"`, no outside close.
+  - `573-637` `renderConflicts`: grouped per mod, VisibilityProxy virtualization, Before All/After All links.
+  - `726-867` per-conflict row: Load, owner, rule select before/after/conflicts, conflicting file count popover, version select, reverse-rule lock.
+  - `926-980` popover with file list and "Edit individual files", open override dialog.
+- `references/vortex/extensions/mod-dependency-manager/src/views/OverrideEditor.tsx`
+  - `150-284` render: unresolved warning, sorting spinner/error, react-sortable-tree file explorer, Usage text, Cancel/Save, `size="xl"`.
+  - `391-440` node props: Preview link, provider dropdown, Default marker, clipped provider name to 30 chars.
+  - `451-500` preview event with provider file options.
+  - `549-646` tree construction and provider selection.
+- `references/vortex/extensions/mod-dependency-manager/src/views/ConflictGraph.tsx`
+  - `176-224` modal title Cycle, body graph/spinner, Usage text, Close.
+  - `267-303` graph element creation and `GraphView`.
+- `references/vortex/extensions/mod-dependency-manager/src/stylesheets/dependency-manager.scss`
+  - `49-79` conflict button unsolved/solved colors and highlight ring.
+  - `105-146` popover max width/height and rule reference layout.
+  - `201-223` conflict filter width and list select min width.
+  - `241-260` conflict/override panel flex layout and scroll body.
+- `references/vortex/src/renderer/src/views/Notification.tsx:44-76` notification type to style and icon mapping (activity spinner, success/info/warning/error).
+- `references/vortex/src/renderer/src/views/layout/menu/components/apply_button/ApplyButton.tsx:61-153` Apply button doubles as progress bar; labels Apply/Applying/Updating files; tooltip step; aria progressbar.
+- `references/vortex/src/renderer/src/views/layout/purge_notifications/PurgeNotifications.tsx:10-59` purge activity notifications when Apply button cannot show.
+- `references/vortex/src/renderer/src/extensions/mod_management/views/FixDeploymentDialog.tsx:57-85` Deployment Methods modal with Close/Back/Apply Fix/Next.
+- `references/vortex/src/renderer/src/extensions/mod_management/views/ManualInstallerResult.tsx:41-51,136-204` virtualized status list and status color classes; `158-204` only visible rows rendered.
+- `references/vortex/src/renderer/src/extensions/mod_management/types/IDeploymentMethod.ts:77-97` unavailable reason and fix callback contract.
+
+## Vortex Cyberpunk 2077 Extension
+
+- `references/vortex/extensions/games/game-cyberpunk2077/src/index.js:1-20` only a `registerGameStub`: id `cyberpunk2077`, executable null, `mergeMods: false`, `queryModPath: "."`, requiredFiles empty, modId 196.
+- `references/vortex/extensions/games/game-cyberpunk2077/package.json:1-7` description says stub downloaded first time managed.
+- No full Cyberpunk 2077 game support logic exists in this shallow repo outside the stub and test mentions.
+
+## Root Builder
+
+- `references/rootbuilder/plugin/rootbuilder/core/rootbuilder_plugin.py`
+  - `15-16` plugin version 5.1.1.
+  - `20-27` update and help wiring.
+  - `32-59` settings and defaults: cache, backup, autobuild, redirect, installer, priority, exclusions, copyfiles, linkfiles, usvfsfiles, priorities, hash, legacy keys.
+- `references/rootbuilder/plugin/rootbuilder/core/rootbuilder.py`
+  - `19-30` module construction.
+  - `32-77` `build`: data, cache update, backup/partial backup, deploy copy, deploy links, merge save.
+  - `80-89` `sync`.
+  - `91-116` `clear`: sync, clear files, restore backup, delete build data, optional cache/backup delete.
+  - `118-142` `mappings` for USVFS.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_builder.py`
+  - `33-51` threaded deploy for copy/link lists.
+  - `53-75` `_deployLink`, `_deployCopy`: delete existing, link/copy, warnings only on failure.
+  - `85-104` `syncFiles`: load build/cache, enumerate `validGameRootFiles`, threaded `_syncFile`.
+  - `106-184` `_syncFile`: copy entry hash/mtime-size compare and copy back to mod source; link entry `samefile` compare and copy back; cache entry compare and capture to `overwrite/Root`; else new file capture to `overwrite/Root`; updates build data under lock.
+  - `186-203` `clearFiles`: load build data, delete copied and linked paths, folder cleanup.
+  - `205-223` `_clearLink`, `_clearCopy`, `folderCleanup`.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_cache.py`
+  - `24-49` cache exists/load/save/delete.
+  - `51-63` `cachedValidRootGameFiles`.
+  - `65-105` `updateCache`, `_updateCache` schema and hash conditions.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_backup.py`
+  - `25-38` exists/delete/create backup.
+  - `40-61` updateBackup/createPartialBackup.
+  - `58-70` `_backupFile`.
+  - `72-97` `restoreBackup` and `_restoreFile` only restore when game file missing.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_data.py`
+  - `24-49` data file exists/load/save/delete.
+  - `51-103` `generateBuildData`: active root mod folders + overwrite, copy/link/usvfs priority resolution, hashing.
+  - `113-146` `mergeBuildData`.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_paths.py`
+  - `17-41` game files, root files, valid root files with exclusions.
+  - `43-52` enabled root mod folders.
+  - `54-57` valid root files.
+  - `59-89` `removeExclusions`: comma-split exclusions, glob via `glob.escape(rootPath)/exc`, directory expansion, regex prefix `r:`.
+  - `91-115` `filterFiles`.
+  - `117-127` copy/link/usvfs filters.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_strings.py:12-40` paths: overwrite `Root`, data `pluginDataPath/RootBuilder/<gamePath>/<gameVersion>`, `GameData.json`, `Backup`, `BuildData.json`.
+- `references/rootbuilder/common/common_paths.py:35-37,53-64` relative path and recursive file enumeration.
+- `references/rootbuilder/common/common_utilities.py`
+  - `25-26` maxRetries 10.
+  - `44-56` `copyFile`: chmod writable existing dest, `shutil.copy2`, retries.
+  - `69-81` `moveFile`.
+  - `83-94` `deleteFile`.
+  - `108-118` `linkFile`; `120-129` `unlinkFile`.
+  - `131-153` JSON save/load (no atomic temp).
+  - `180-189` `hashFile` MD5.
+  - `221-234` `deleteEmptyFolders` recursive rmdir.
+- `references/rootbuilder/plugin/rootbuilder/plugins/rootbuilder_autobuild.py:16-21` registers `onAboutToRun`, `onFinishedRun`, `onUserInterfaceInitialized`; `61-66` migrate/mappings; `68-91` redirect/autobuild on run; `93-96` clear on finish.
+- `references/rootbuilder/plugin/rootbuilder/plugins/rootbuilder_quickbuild.py:31-35`, `rootbuilder_quicksync.py:31-35`, `rootbuilder_quickclear.py:31-35` manual tool actions.
+- `references/rootbuilder/plugin/rootbuilder/core/rootbuilder_settings.py:10-85` settings accessors.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_menu.py:65-106,257-274,276-282,292-336,440-446,505-528` mode presets, button enabling, exclusions writeback, cache/backup actions, build/sync.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_checker.py:22-42` Root folder validity.
+- `references/rootbuilder/plugin/rootbuilder/modules/rootbuilder_content.py:25-54` Root content indicator.
+- `references/rootbuilder/plugin/rootbuilder/data/rootbuilder_defaults.json:1-28` defaults.
+- `references/rootbuilder/plugin/rootbuilder/data/rootbuilder_help.html:1-91` feature and troubleshooting text.
+- `references/rootbuilder/plugin/rootbuilder/ui/qt6/rootbuilder_exclusions.py:46-50` exclusion help text.
+
+## Active MO2_Hardlink_Builder Source
+
+- `dist/MO2_Hardlink_Builder/__init__.py`
+  - `10-11` version 6.5.0.
+  - `21-39` hooks: onAboutToRun, onFinishedRun, onUserInterfaceInitialized, onProfileChanged, modList state/moved/removed/installed.
+  - `122-148` `_on_about_to_run` blocks launch when deployed; `notify_tool_session(True)`; `_on_finished_run` calls `notify_tool_session(False)`.
+- `dist/MO2_Hardlink_Builder/model/engines/baseline.py`
+  - `12-16` baseline schema version and exe constant.
+  - `86-100` `exe_fingerprint` file version/size/mtimeNs.
+  - `103-112` link/junction detection.
+  - `115-155` `capture_baseline`: walk game root, skip links/junctions and harvest filter, store files size/mtimeNs and dirs, schema fields.
+  - `158-175` load/exists/write baseline (atomic state write).
+  - `178-193` `baseline_stale_reason`: exe version/size/mtime.
+  - `196-204` `manifest_tracked_keys`.
+  - `207-233` `scan_game_tree`: known = baseline ∪ manifest, skip filter, untracked list, all dirs.
+  - `236-250` `move_collision_safe`.
+  - `253-267` `prune_empty_dirs` with baseline dirs protection.
+- `dist/MO2_Hardlink_Builder/model/engines/restore_engine.py`
+  - `31-52` make writable, move_path (replace, temp copy fallback), remove_file.
+  - `62-85` `identity_matches`: inode/dev, else source samefile or size+sha256.
+  - `88-93` `remove_redundant_game_link`.
+  - `96-118` `copy_target_modified`.
+  - `129-184` RestoreEngine init and `_restore_copy_target` (overwrite-owned runtime capture, collision-safe move).
+  - `186-275` execute part 1: entries loop, `236-239` baseline entry without backup refused; copy path vs identity match; runtime capture.
+  - `275-304` generated modlist removal/save.
+  - `306-319` backup restore only when target free.
+  - `321-352` sweep untracked baseline/manifest diff into overwrite with collision safe.
+  - `354-359` prune empty dirs.
+- `dist/MO2_Hardlink_Builder/model/engines/scanner.py`
+  - `10-16` allowed top-level and root doc names.
+  - `31-43` `_map_parts` maps root/archive/PC patch to mod path.
+  - `46-57` `classify_mutable` (rcf storage, CET state, red4ext, r6/cache, exe).
+  - `60-62` `link_method_for_key`.
+  - `65-80` `map_relative` skip rules and generated modlist.
+  - `83-99` iter/collect mod keys.
+  - `110-208` `scan_profile`: priority overwrite, conflict tracking, stats, mutable buckets.
+- `dist/MO2_Hardlink_Builder/model/engines/harvest_filter.py`
+  - `14-30` default noise rules.
+  - `44-64` glob to regex.
+  - `67-119` HarvestFilter compile/match, lowercase, basename vs path, directory prefix matching.
+- `dist/MO2_Hardlink_Builder/model/engines/deploy_engine.py`
+  - `46-51` version/config constants.
+  - `54-67` `_stat_sig`, `_within`.
+  - `100-135` harvest filter, baseline key cache, backup check, byte identity.
+  - `140-157` modlist hash, game fingerprint, running process.
+  - `167-273` archive ordering, modlist source selection, generated spec and bytes.
+  - `274-328` modlist metadata and warnings.
+  - `330-358` preflight blockers.
+  - `360-398` journal, manifest read, `_scan_desired`.
+  - `400-512` `_build_plan`: existing target identical skip, hardlink/copy same-file handling, backups, generated backup, stats, blockers.
+  - `516-555` `_is_dirty`, `status`.
+  - `572-630` classify, source changed, target diverged.
+  - `632-712` diff preview, fallback warnings, external row model.
+  - `714-823` `_plan_reconcile`: identical baseline collision skip, unbacked baseline release, copy external rows, hardlink ops.
+  - `825-885` generated change check and `reconcile_preview`.
+  - `887-911` `pending_diff`, `desired_sources`.
+  - `913-954` `_adopt_existing` baseline backup guard.
+  - `956-1013` backup/restore helpers and snapshot dirs.
+  - `1015-1117` `_reconcile_generated`.
+  - `1121-1228` `_apply_external_row`: TOCTOU stat check, keep mapping, deleted reuse/keep, overwrite/reuse semantics.
+  - `1230-1527` `reconcile`: lock, unresolved block, journal, op apply, manifest/state save.
+  - `1531-1548` `refresh_baseline`.
+  - `1550-1656` `sweep_runtime_files`: gates, baseline stale skip, untracked capture to overwrite, link back, failures/conflicts, state save.
+  - `1660-1740` `_atomic_copy_file`, `_place_entry` (copy vs hardlink, inode check, fallback copy).
+  - `1742-1778` `_write_generated_outputs`.
+  - `1780-1836` `_write_snapshot`, `_build_manifest`.
+  - `1838-1937` `_heal_failed_deploy`, `deploy`.
+  - `1944-2013` restore data, cleanup, `_restore_transaction`, `restore`.
+- `dist/MO2_Hardlink_Builder/model/state.py:19-62` atomic writes/read state; `94-129` `InstanceLock`.
+- `dist/MO2_Hardlink_Builder/controller/game_integration.py`
+  - `27-38` game settings.
+  - `41-60` active mods.
+  - `63-91` state dir and `build_engine`.
+  - `94-113` target exe paths and `should_block_launch`.
+  - `116-124` `launch_game` direct Popen arguments.
+- `dist/MO2_Hardlink_Builder/controller/review_state.py:3-33` status/action labels, choices, effective action, mapping; `36-116` ReviewState.
+- `dist/MO2_Hardlink_Builder/controller/external_rules.py:7-118` sticky rules schema, normalization, glob match, apply.
+- `dist/MO2_Hardlink_Builder/controller/ui_dialogs.py`
+  - `45-105` FormattedDialog.
+  - `108-312` PreviewDialog review UI: batch buttons, groups, row labels, diff box, per-row buttons, summary, confirm enable.
+  - `314-333` ResultDialog.
+  - `336-356` TextReportDialog.
+  - `359-395` ExternalRulesDialog.
+  - `398-437` HarvestFilterDialog.
+- `dist/MO2_Hardlink_Builder/controller/ui_format.py`
+  - `10-53` mtime formatting and modlist warnings.
+  - `56-122` data models.
+  - `295-385` deploy/dry-run preview.
+  - `397-486` restore preview.
+  - `489-633` external rows/groups/details and reconcile preview.
+  - `643-855` result summaries deploy/reconcile/restore.
+  - `858-945` `build_toolbar_state`.
+  - `948-1016` error cleaning, report payload/format.
+- `dist/MO2_Hardlink_Builder/ui_integration.py`
+  - `104-143` controller state.
+  - `241-331` status bar label, toolbar button/menu/redeploy button.
+  - `335-419` refresh and toolbar state apply.
+  - `420-496` tool session/exits/direct launch sweep timers and status messages.
+  - `498-539` refresh baseline flow.
+  - `541-559` primary/redeploy clicks.
+  - `566-610` modlist event pending count.
+  - `614-739` deploy/dry-run/restore previews and operations.
+  - `741-789` reconcile review flow.
+  - `791-926` progress, report persistence, result/failure dialogs.
+  - `930-1013` menu utilities, filter/rules/report, launch direct.
+- `dist/MO2_Hardlink_Builder/controller/ui_progress.py:16-116` QThread worker and locked QProgressDialog.
+- `dist/MO2_Hardlink_Builder/controller/ui_progress_trackers.py:47-136` deploy phase labels; `139-200` restore phase labels.
+- `dist/MO2_Hardlink_Builder/fallback_tools.py:11-90` fallback IPluginTool entries.
+- `dist/MO2_Hardlink_Builder/README.md:1-89` behavior and usage text.
+- `dist/MO2_Hardlink_Builder/UI_ARCHITECTURE.md:1-38` UI architecture description.
+- `dist/MO2_Hardlink_Builder/harvest_filters.txt:1-8` shipped custom filter comment.
+- `tests/test_baseline.py:34-307` baseline/sweep tests.
+- `tests/test_reconcile.py:28-430` reconcile/baseline ownership tests.
+- `tests/test_external_changes.py:40-437` external change action/review model tests.
+- `tests/test_modlist_preserve.py:30-127` modlist source tests.
+- `tests/test_ui_format.py:73-280` UI formatting/tracker tests.
+
+## Historical Code And Git Evidence
+
+- Git commit `a4f1c53` (2026-12-18): "refactor(auto): remove mods watcher and automatic file-change deploy"; removed `model/engines/auto_deploy.py`, `model/engines/watcher.py`, `tests/test_auto_deploy.py` and `ui_integration.py` watcher hooks. `git show a4f1c53 --stat`.
+- Git commit `ff0d19d` (2026-12-19): "feat(engine): copy mutable runtime files and filter baseline noise"; added harvest filter to `capture_baseline`/`scan_game_tree`, added mutable copy mapping and filter rules. Diff inspected via `git show ff0d19d`.
+- Git commit `604d3a9` (2026-12-19): "fix(reconcile): prevent unbacked adoption of baseline files"; added `_has_restorable_backup` check in restore and baseline guards in reconcile; `tests/test_reconcile.py` added coverage.
+- Parent of `ff0d19d`: `harvest_filter.py` default rules had no `*.sqlite3-journal`, `*.sqlite3-wal`, `*.sqlite3-shm`, AdvancedCrashReporter reports, or Redscope crashes; `capture_baseline` had no filter argument; verified with `git show ff0d19d^:...`.
+- Release zip `dist/MO2_Hardlink_Builder-6.4.0.zip` contains `model/engines/auto_deploy.py` and `model/engines/watcher.py`; `6.5.0.zip` contains current file set but differs from `dist/MO2_Hardlink_Builder/` in `deploy_engine.py` and `restore_engine.py` because `604d3a9` landed after the 6.5.0 package.
+- Live plugin path `D:/Modding/CP2077/Modlists/PunkCity/plugins/MO2_Hardlink_Builder`: `deploy_engine.py` and `restore_engine.py` hashes differ from `dist/` HEAD; `baseline.py`, `ui_integration.py`, `__init__.py`, `harvest_filter.py` match. Live plugin appears older than HEAD 604d3a9.
+- Live state path `D:/Modding/CP2077/Modlists/PunkCity/plugins/data/MO2_Hardlink_Builder/Main/`:
+  - `state.json` reported state Clean, profile Main, gameRoot `D:\Library\Steam\steamapps\common\Cyberpunk 2077`.
+  - `clean_baseline.json` createdAt `2026-12-19T00:09:37+08:00`, 5,131 files, 2,436 dirs, exe fingerprint present; 2 baseline files absent on disk.
+  - `reports/last-operation.json` Restore recorded 2026-12-20T14:10:34+08:00, removed 13,145, restored 1, harvested 0, sweep skipped `baseline-stale`, reason game executable version changed `3.0.88.46235 -> 3.0.88.65183`.
+  - Live game root `D:/Library/Steam/steamapps/common/Cyberpunk 2077` scanned read-only; contains 12 AdvancedCrashReporter report txt files and 8 watch txt files under `bin/x64/plugins/AdvancedCrashReporter/reports/`.
+- Task-provided prior audit figures (452 captured baseline ephemeral paths, 446 missing, 6 AdvancedCrashReporter reports left) were not reproducible from the current on-disk baseline, which has been refreshed; treated as historical observation, not current file state.
+
+## Unverified Gaps
+
+- Vortex was not launched; UI density and interaction feel were inferred from component structure, modal sizes, tables, SCSS, and notification rendering code.
+- Vortex extension runtime packaging in the current Electron shell was not tested; `extensions/mod-dependency-manager` source is present and registered in its own index, but build output and live loading were not verified.
+- No Vortex tests or `pnpm verify` were run.
+- Root Builder was not executed; findings are from code inspection only.
+- The live MO2 instance and live plugin were not driven; only state and report files were read.
+- The 452/446/6 historical baseline numbers are accepted from the task brief and explained by the pre-`ff0d19d` capture path, not by re-reading the old baseline file.
