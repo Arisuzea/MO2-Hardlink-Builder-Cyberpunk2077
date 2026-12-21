@@ -2491,7 +2491,7 @@ class DeploymentEngine:
         for name in ("manifest.json", "snapshot.txt", "journal.txt"):
             remove_file(self.state_dir / name)
 
-    def _restore_transaction(self):
+    def _restore_transaction(self, resolutions=None):
         state = load_state(self.state_dir).get("state", "Clean")
         if state == "Clean":
             data = self._load_deployment_data()
@@ -2515,7 +2515,7 @@ class DeploymentEngine:
                 self.game_root, self.overwrite_dir, self.state_dir,
                 self._harvest_filter(), self.log,
             )
-            result = restorer.execute(data, relink_after_capture=False)
+            result = restorer.execute(data, relink_after_capture=False, resolutions=resolutions)
             result["runtimeCapture"] = result.get("captured_runtime", [])
             try:
                 self._record_last_sweep({
@@ -2568,7 +2568,7 @@ class DeploymentEngine:
         result["state"] = load_state(self.state_dir).get("state", "Clean")
         return result
 
-    def restore(self):
+    def restore(self, resolutions=None):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
-            return self._restore_transaction()
+            return self._restore_transaction(resolutions)

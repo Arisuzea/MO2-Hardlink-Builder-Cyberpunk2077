@@ -808,27 +808,35 @@ class HardlinkController:
             return
 
         def fn():
-            return self._load_restore_data(context.state_dir)
-
-        def done(data):
+            data = self._load_restore_data(context.state_dir)
             if not data:
+                return None
+            return data, build_engine(self.organizer).restore_preview()
+
+        def done(payload):
+            if not payload:
                 QMessageBox.information(
                     self.main_window,
                     "Restore Preview",
                     "Nothing is deployed for this profile.",
                 )
                 return
+            data, plan = payload
             model = build_restore_preview(
-                data,
+                plan,
                 context.profile_name,
                 context.game_root,
                 context.state,
                 PLUGIN_ROOT / "harvest_filters.txt",
+                manifest=data,
             )
-            dialog = PreviewDialog(model, self.main_window)
+            dialog = ReviewDialog(
+                model, self.main_window, profile_key=context.profile_name, mode="restore"
+            )
             dialog.exec()
             if dialog.choice == "confirm" and model.can_confirm:
-                self._start_restore(data)
+                resolutions = dialog.review_state.apply_resolutions() if dialog.review_state else {}
+                self._start_restore(data, resolutions)
 
         self._run_progress(
             "Preparing Restore Preview",
@@ -857,16 +865,17 @@ class HardlinkController:
             context=context,
         )
 
-    def _start_restore(self, data) -> None:
+    def _start_restore(self, data, resolutions=None):
         if self._busy:
             return
         context = self._current_context()
         if context is None:
             return
         tracker = RestoreProgressTracker(data, context.game_root, context.state_dir)
+        chosen = dict(resolutions or {})
 
         def fn():
-            return build_engine(self.organizer).restore()
+            return build_engine(self.organizer).restore(resolutions=chosen)
 
         self._run_progress(
             "Restore in Progress",

@@ -76,6 +76,7 @@ class PreviewModel:
     review: Optional["ExternalReviewModel"] = None
     badges: Tuple["DomainBadge", ...] = ()
     footer: str = ""
+    restore_counts: Tuple[Tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,12 @@ class ExternalRowModel:
     ephemeral: bool = False
     deploy_nlink: Optional[int] = None
     live_nlink: Optional[int] = None
+    informational: bool = False
+    read_only: bool = False
+    generated: bool = False
+    overwrite_path: str = ""
+    incoming_path: str = ""
+    blocked_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -297,8 +304,8 @@ def proof_token(row: Any) -> str:
     return " | ".join(proof_tokens(row))
 
 
-def row_tooltip(row: Any) -> str:
-    from .review_state import ACTION_LABELS, STATUS_LABELS, initial_default
+def row_tooltip(row: Any, mode: str = "redeploy") -> str:
+    from .review_state import ACTION_LABELS, STATUS_LABELS, initial_default, is_blocked
 
     info = classify_row(row) if isinstance(row, dict) else {
         "domain": _row_value(row, "domain", FRAMEWORKS_PLUGINS),
@@ -309,7 +316,8 @@ def row_tooltip(row: Any) -> str:
     status_label = STATUS_LABELS.get(status, status)
     path = str(_row_value(row, "path", _row_value(row, "key", "")) or "")
     owner = str(_row_value(row, "owner", _row_value(row, "mod", "Unmanaged")) or "Unmanaged")
-    baseline = bool(info.get("baseline"))
+    domain = info.get("domain")
+    baseline = bool(info.get("baseline")) or bool(_row_value(row, "baseline", False))
     backup_desc = _backup_state(row) if baseline else "n/a (not baseline)"
     method = str(_row_value(row, "method", "hardlink") or "hardlink")
     st_ino = _row_value(row, "st_ino", _row_value(row, "inode", "unknown"))
@@ -326,17 +334,49 @@ def row_tooltip(row: Any) -> str:
         live_nlink = st_nlink
     rule = _row_value(row, "mutable_rule", _row_value(row, "mutableRule")) or "none"
     source = _row_value(row, "source", _row_value(row, "stagingPath", _row_value(row, "staging_path", ""))) or "unknown"
+    generated = bool(_row_value(row, "generated", False))
+    ephemeral = bool(_row_value(row, "ephemeral", False)) or domain == LOGS_EPHEMERAL
+    informational = bool(_row_value(row, "informational", False))
+    read_only = bool(_row_value(row, "readOnly", _row_value(row, "read_only", False)))
+    blocked_reason = str(_row_value(row, "blockedReason", _row_value(row, "blocked_reason", "")) or "")
     default = initial_default({
         "status": status,
-        "domain": info.get("domain"),
+        "domain": domain,
         "baseline": baseline,
         "backup": _row_value(row, "backup", "missing"),
         "blocked": bool(_row_value(row, "blocked", False)),
+        "generated": generated,
+        "ephemeral": ephemeral,
+        "informational": informational,
+        "readOnly": read_only,
         "matchedRule": _row_value(row, "matchedRule", _row_value(row, "matched_rule")),
         "ruleDefaultAction": _row_value(row, "ruleDefaultAction", _row_value(row, "default_action")),
-    })
-    label = ACTION_LABELS.get(default, "Blocked") if default else "Blocked (no default action)"
-    if status == "new_unmanaged":
+    }, mode)
+    if default:
+        label = ACTION_LABELS.get(default, default)
+    elif informational or read_only:
+        label = "Info only"
+    else:
+        label = "Blocked (no default action)"
+    if mode == "restore":
+        if is_blocked(row) or status in ("pending_mod_collision", "blocked", "protected"):
+            reason = f" ({blocked_reason})" if blocked_reason else ""
+            next_text = f"Blocked{reason}: Restore will not move or delete this file."
+        elif informational or status == "deleted_runtime":
+            next_text = "Info only: Restore drops the manifest entry; no relink or restore from staging is needed."
+        elif status == "overwrite_conflict":
+            next_text = ("Keep Both (save incoming to reports): existing overwrite/ target stays; "
+                         "incoming game file is saved under reports.")
+        elif status == "new_unmanaged":
+            next_text = f"{label}: new unmanaged file; Move to Overwrite captures it once without relinking."
+        elif ephemeral or status == "ephemeral":
+            next_text = f"{label}: log or ephemeral file; Ignore leaves it on disk, Clean... deletes after confirmation."
+        elif status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+            next_text = (f"{label}: target diverged or source missing; Leave on disk skips it, "
+                         "Move to Overwrite captures the game file once without relinking.")
+        else:
+            next_text = f"{label}: Restore will apply the selected action."
+    elif status == "new_unmanaged":
         next_text = f"{label}: new runtime file moves to overwrite/ without touching basegame files."
     elif status == "deleted_runtime":
         next_text = f"{label}: Restore or Redeploy will keep the runtime deletion."
@@ -353,15 +393,24 @@ def row_tooltip(row: Any) -> str:
     what = f"{status_label} ({status or 'unknown'})"
     lines = [
         f"Path: {path}",
-        f"Class: {info.get('domain')} / {info.get('frameworkTag') or 'none'}",
+        f"Class: {domain} / {info.get('frameworkTag') or 'none'}",
         f"What happened: {what}",
         f"Owner: {owner}",
         f"Baseline: {'yes' if baseline else 'no'}; Backup: {backup_desc}",
         f"Method: {method}; st_ino={st_ino}; st_dev={st_dev}; Deploy nlink: {deploy_nlink}; Live nlink: {live_nlink}",
         f"Rule: {rule}; Source: {source}",
     ]
+    if status == "overwrite_conflict":
+        existing = _row_value(row, "overwritePath", _row_value(row, "overwrite_path", "")) or "unknown"
+        incoming = _row_value(row, "incomingPath", _row_value(row, "incoming_path", "")) or path
+        lines.append(f"Existing overwrite target: {existing}")
+        lines.append(f"Incoming game file: {incoming}")
+    if mode == "restore" and blocked_reason:
+        lines.append(f"Blocked reason: {blocked_reason}")
     if method == "copy" and _row_value(row, "fallbackReason", None):
         lines.append(f"Fallback copy: {_row_value(row, 'fallbackReason')}; target stays an independent copy.")
+    elif mode == "restore":
+        lines.append("Hardlink rule: Restore does not relink captured files after capture.")
     elif method != "copy":
         lines.append("Hardlink rule: in-place edits reflect directly in staging and are not flagged as drift.")
     lines.append(f"Next: {next_text}")
@@ -687,14 +736,85 @@ def _restore_details(
     return "\n".join(lines)
 
 
+def _restore_key(value: Any) -> str:
+    return str(value or "").replace("\\", "/").strip("/").lower()
+
+
+def _restore_item_key(item: Any) -> str:
+    if isinstance(item, dict):
+        for name in ("key", "rel", "path", "preferredPath"):
+            if item.get(name):
+                return str(item.get(name))
+        return ""
+    return str(item or "")
+
+
+def _restore_section(data: Dict[str, Any], name: str) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+    return {
+        _restore_key(key): (str(key), _safe_dict(info))
+        for key, info in _safe_dict(data.get(name)).items()
+    }
+
+
+def _restore_row_dict(
+    key: str,
+    path: str,
+    status: str,
+    owner: str = "Unmanaged",
+    method: str = "hardlink",
+    staging: str = "",
+    baseline: bool = False,
+    backup: str = "missing",
+    **extra: Any,
+) -> Dict[str, Any]:
+    row: Dict[str, Any] = {
+        "key": _restore_key(key),
+        "path": path or key,
+        "mod": owner,
+        "owner": owner,
+        "status": status,
+        "method": method,
+        "stagingPath": staging,
+        "staging_path": staging,
+        "baseline": baseline,
+        "backup": backup,
+        "reviewMode": "restore",
+    }
+    row.update(extra)
+    info = classify_row(row)
+    row["domain"] = extra.get("domain") or info["domain"]
+    if row.get("domain") == LOGS_EPHEMERAL:
+        row["ephemeral"] = True
+        if row["status"] in ("new_unmanaged", "ephemeral"):
+            row["status"] = "ephemeral"
+    if not row.get("proof"):
+        current = row["status"]
+        if row.get("generated"):
+            row["proof"] = "GEN · modlist"
+        elif current == "new_unmanaged":
+            row["proof"] = "NEW · untracked"
+        elif current == "ephemeral":
+            row["proof"] = "EPH · noise"
+        elif current == "deleted_runtime":
+            row["proof"] = "DEL · missing"
+        elif current == "overwrite_conflict":
+            row["proof"] = "CF · overwrite"
+        else:
+            row["proof"] = proof_token(row)
+    row["tooltip"] = row_tooltip(row, mode="restore")
+    return row
+
+
 def build_restore_preview(
-    data: Optional[Dict[str, Any]],
+    plan: Optional[Dict[str, Any]],
     profile_name: str,
     game_root: Any,
     state: str = "Clean",
     harvest_filter_path: Optional[Any] = None,
+    manifest: Optional[Dict[str, Any]] = None,
 ) -> PreviewModel:
-    if not isinstance(data, dict) or not data:
+    if (not isinstance(plan, dict) or not plan
+            or plan.get("sweep_skipped") == "not-deployed"):
         return PreviewModel(
             title="Restore Preview",
             subtitle="Nothing is deployed for this profile.",
@@ -710,36 +830,263 @@ def build_restore_preview(
             mode="restore",
         )
 
-    entries = _safe_dict(data.get("entries"))
-    backups = _safe_dict(data.get("backups"))
-    generated = _safe_dict(data.get("generated"))
+    if manifest is None and "planned_remove" not in plan and any(
+        name in plan for name in ("entries", "backups", "generated")
+    ):
+        manifest = plan
+        plan = {
+            "state": state,
+            "planned_remove": list(_safe_dict(manifest.get("entries"))) + list(_safe_dict(manifest.get("generated"))),
+            "planned_restore": list(_safe_dict(manifest.get("backups"))),
+            "planned_capture": [],
+            "protected_blocked": [],
+            "identity_conflicts": [],
+            "overwrite_conflicts": [],
+            "sweep_skipped": None,
+            "baselineStale": None,
+            "ignored_noise": [],
+            "missing_entries": [],
+            "protected_basegame_deletions": 0,
+        }
+    manifest_data = manifest if isinstance(manifest, dict) else {}
+    entry_map = _restore_section(manifest_data, "entries")
+    backup_map = _restore_section(manifest_data, "backups")
+    generated_map = _restore_section(manifest_data, "generated")
+
+    models: List[ExternalRowModel] = []
+    seen: set = set()
+
+    def add(model: ExternalRowModel) -> None:
+        key = _restore_key(model.key)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        models.append(model)
+
+    def add_row(key: str, path: str, status: str, **kwargs: Any) -> None:
+        row = _restore_row_dict(key, path, status, **kwargs)
+        add(_external_row_model(row))
+
+    for item in _safe_list(plan.get("protected_blocked")):
+        raw = _restore_item_key(item)
+        if not raw:
+            continue
+        norm = _restore_key(raw)
+        actual, info = entry_map.get(norm) or generated_map.get(norm) or (raw, {})
+        add_row(
+            actual, str(info.get("preferredPath") or raw),
+            "blocked",
+            owner=str(info.get("mod") or info.get("owner") or "Unmanaged"),
+            method=str(info.get("method") or "hardlink").lower(),
+            staging=str(info.get("source") or info.get("stagingPath") or ""),
+            baseline=True,
+            backup="missing",
+            blocked=True,
+            blockedReason="missing or corrupt vanilla backup",
+            proof="BLK · no backup",
+        )
+
+    for item in _safe_list(plan.get("identity_conflicts")):
+        raw = _restore_item_key(item)
+        if not raw or _restore_key(raw) in seen:
+            continue
+        norm = _restore_key(raw)
+        actual, info = entry_map.get(norm) or generated_map.get(norm) or (raw, {})
+        in_backups = norm in backup_map
+        add_row(
+            actual, str(info.get("preferredPath") or raw),
+            "blocked",
+            owner=str(info.get("mod") or info.get("owner") or "Unmanaged"),
+            method=str(info.get("method") or "hardlink").lower(),
+            staging=str(info.get("source") or info.get("stagingPath") or ""),
+            baseline=in_backups,
+            backup="ok" if in_backups else "missing",
+            blocked=True,
+            blockedReason="ownership mismatch or target is not a regular file",
+            proof="BLK · mismatch",
+        )
+
+    for item in _safe_list(plan.get("overwrite_conflicts")):
+        raw = _restore_item_key(item)
+        if not raw or _restore_key(raw) in seen:
+            continue
+        norm = _restore_key(raw)
+        actual, info = entry_map.get(norm) or generated_map.get(norm) or (raw, {})
+        path = str(info.get("preferredPath") or raw)
+        existing = ""
+        incoming = ""
+        if isinstance(item, dict):
+            existing = str(item.get("overwritePath") or item.get("overwrite_path") or "")
+            incoming = str(item.get("incomingPath") or item.get("incoming_path") or "")
+        existing = existing or f"overwrite/{path.replace(chr(92), '/')}"
+        incoming = incoming or str(Path(str(game_root)) / path)
+        in_backups = norm in backup_map
+        add_row(
+            actual, path,
+            "overwrite_conflict",
+            owner=str(info.get("mod") or info.get("owner") or "Unmanaged"),
+            method=str(info.get("method") or "hardlink").lower(),
+            staging=str(info.get("source") or info.get("stagingPath") or ""),
+            baseline=in_backups,
+            backup="ok" if in_backups else "missing",
+            overwritePath=existing,
+            incomingPath=incoming,
+            proof="CF · overwrite",
+        )
+
+    for item in _safe_list(plan.get("planned_capture")):
+        raw = _restore_item_key(item)
+        if not raw or _restore_key(raw) in seen:
+            continue
+        norm = _restore_key(raw)
+        entry = entry_map.get(norm)
+        if entry:
+            actual, info = entry
+            method = str(info.get("method") or "hardlink").lower()
+            status = "runtime_modified" if method == "copy" else "refchange"
+            in_backups = norm in backup_map
+            add_row(
+                actual, str(info.get("preferredPath") or actual),
+                status,
+                owner=str(info.get("mod") or info.get("owner") or "Unmanaged"),
+                method=method,
+                staging=str(info.get("source") or info.get("stagingPath") or ""),
+                baseline=in_backups,
+                backup="ok" if in_backups else "missing",
+                proof="MOD · copy changed" if method == "copy" else "HL · broken",
+            )
+            continue
+        generated = generated_map.get(norm)
+        if generated:
+            actual, info = generated
+            add_row(
+                actual, str(info.get("preferredPath") or actual),
+                "runtime_modified",
+                owner="Generated",
+                method="copy",
+                staging="",
+                baseline=False,
+                backup="missing",
+                generated=True,
+                proof="GEN · modlist",
+            )
+            continue
+        add_row(
+            raw, raw.replace("\\", "/"),
+            "new_unmanaged",
+            owner="Unmanaged",
+            method="hardlink",
+            staging="",
+            baseline=False,
+            backup="missing",
+            proof="NEW · untracked",
+        )
+
+    for item in _safe_list(plan.get("missing_entries")):
+        raw = _restore_item_key(item)
+        if not raw or _restore_key(raw) in seen:
+            continue
+        norm = _restore_key(raw)
+        actual, info = entry_map.get(norm) or (raw, {})
+        in_backups = norm in backup_map
+        add_row(
+            actual, str(info.get("preferredPath") or raw),
+            "deleted_runtime",
+            owner=str(info.get("mod") or info.get("owner") or "Unmanaged"),
+            method=str(info.get("method") or "hardlink").lower(),
+            staging=str(info.get("source") or info.get("stagingPath") or ""),
+            baseline=in_backups,
+            backup="ok" if in_backups else "missing",
+            informational=True,
+            readOnly=True,
+            proof="DEL · missing",
+        )
+
+    for item in _safe_list(plan.get("ignored_noise")):
+        raw = _restore_item_key(item)
+        if not raw or _restore_key(raw) in seen:
+            continue
+        add_row(
+            raw, raw.replace("\\", "/"),
+            "ephemeral",
+            owner="Unmanaged",
+            method="hardlink",
+            staging="",
+            baseline=False,
+            backup="missing",
+            domain=LOGS_EPHEMERAL,
+            ephemeral=True,
+            proof="EPH · noise",
+        )
+
+    models.sort(key=lambda model: (
+        {
+            "blocked": 0,
+            "overwrite_conflict": 1,
+            "runtime_modified": 2,
+            "refchange": 2,
+            "both_changed": 2,
+            "srcdeleted": 2,
+            "new_unmanaged": 3,
+            "ephemeral": 4,
+            "deleted_runtime": 5,
+        }.get(model.status, 9),
+        model.key,
+    ))
+
+    planned_remove = [_restore_item_key(item) for item in _safe_list(plan.get("planned_remove"))]
+    generated_remove = sum(1 for item in planned_remove if _restore_key(item) in generated_map)
+    deployed_remove = len(planned_remove) - generated_remove
+    planned_restore = len(_safe_list(plan.get("planned_restore")))
+    protected = int(plan.get("protected_basegame_deletions") or 0)
+    ignored_noise = len(_safe_list(plan.get("ignored_noise")))
     rows = (
         ("Profile", str(profile_name)),
         ("State", str(state)),
         ("Game root", str(game_root)),
-        ("Deployed files to remove", format_int(len(entries))),
-        ("Vanilla backups to restore", format_int(len(backups))),
-        ("Generated files to remove", format_int(len(generated))),
-        ("New runtime files", "Moved into overwrite/ after clean_baseline.json + manifest comparison"),
-        ("Skipped and filtered", "Only clean-baseline files are skipped; runtime artifacts are captured"),
-        ("Identity check", "Changed deployed targets are captured to overwrite/ before restore"),
-        ("Protected basegame deletions", format_int(data.get("protected_basegame_deletions", 0))),
+        ("Deployed files to remove", format_int(deployed_remove)),
+        ("Vanilla backups to restore", format_int(planned_restore)),
+        ("Generated files to remove", format_int(generated_remove)),
+        ("New runtime files", "Move to overwrite/ once (relink_after_capture off)"),
+        ("Skipped and filtered", f"{format_int(ignored_noise)} ephemeral noise item(s) hidden by filter chip"),
+        ("Identity check", "Blocked rows are read-only; diverged targets default to Leave on disk"),
+        ("Protected basegame deletions", format_int(protected)),
     )
     warnings: List[str] = []
     if state == "Interrupted":
         warnings.append("The previous operation did not complete. Restore will use the journal or manifest to recover.")
     if state == "Dirty":
         warnings.append("Profile files or the game executable changed after deployment. Review the preview before restoring.")
+    subtitle = "Restore returns the game root to Clean and moves captured new files to overwrite/ once."
+    sweep_skipped = plan.get("sweep_skipped")
+    if sweep_skipped:
+        if sweep_skipped == "baseline-stale":
+            stale = plan.get("baselineStale")
+            notice = "Runtime capture is skipped: clean baseline is stale"
+            notice = f"{notice} ({stale})." if stale else f"{notice}."
+        elif sweep_skipped == "baseline-missing":
+            notice = "Runtime capture is skipped: clean baseline is missing."
+        else:
+            notice = f"Runtime capture is skipped ({sweep_skipped})."
+        subtitle = f"{subtitle} {notice}"
+        warnings.append(notice)
     return PreviewModel(
-        title="Restore Preview",
-        subtitle="Review what Restore will remove, restore, and harvest before changing the game root.",
+        title="Restore Review",
+        subtitle=subtitle,
         rows=rows,
         warnings=tuple(warnings),
-        details=_restore_details(data, profile_name, game_root, state, harvest_filter_path),
+        details=_restore_details(manifest_data, profile_name, game_root, state, harvest_filter_path),
         confirm_label="Restore",
-        can_confirm=True,
+        can_confirm=protected == 0,
         mode="restore",
-        footer="Protected basegame deletions: 0.",
+        review=ExternalReviewModel(
+            rows=tuple(models),
+            groups=_external_groups(models),
+            title="Restore Exceptions",
+        ),
+        badges=build_domain_badges(models),
+        footer=f"Protected basegame deletions: {format_int(protected)}.",
+        restore_counts=(("remove", len(planned_remove)), ("restore", planned_restore), ("protected", protected)),
     )
 
 
@@ -769,7 +1116,7 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
     normalized.update({
         "domain": info["domain"],
         "frameworkTag": info["frameworkTag"],
-        "baseline": info["baseline"],
+        "baseline": bool(row.get("baseline")) or bool(info["baseline"]),
         "method": method,
         "mutableRule": mutable_rule,
         "backup": backup,
@@ -799,9 +1146,9 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         default_action=(row.get("ruleDefaultAction") if row.get("matchedRule") else _row_default_action(row)),
         domain=info["domain"],
         framework_tag=info["frameworkTag"],
-        proof=proof_token(normalized),
-        tooltip=row_tooltip(normalized),
-        baseline=bool(info["baseline"]),
+        proof=str(row.get("proof") or proof_token(normalized)),
+        tooltip=str(row.get("tooltip") or row_tooltip(normalized, str(row.get("reviewMode") or "redeploy"))),
+        baseline=bool(row.get("baseline")) or bool(info["baseline"]),
         backup=str(backup) if not isinstance(backup, bool) else ("ok" if backup else "missing"),
         method=method,
         st_ino=st_ino,
@@ -815,7 +1162,13 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         owner=str(row.get("mod") or row.get("owner") or "Unmanaged"),
         legacy_keep_mapped=bool(row.get("legacyKeepMapped")),
         blocked=bool(row.get("blocked") or status in ("pending_mod_collision", "blocked", "protected")),
-        ephemeral=bool(info["domain"] == LOGS_EPHEMERAL),
+        ephemeral=bool(row.get("ephemeral") or info["domain"] == LOGS_EPHEMERAL),
+        informational=bool(row.get("informational")),
+        read_only=bool(row.get("readOnly") or row.get("read_only")),
+        generated=bool(row.get("generated")),
+        overwrite_path=str(row.get("overwritePath") or row.get("overwrite_path") or ""),
+        incoming_path=str(row.get("incomingPath") or row.get("incoming_path") or ""),
+        blocked_reason=str(row.get("blockedReason") or row.get("blocked_reason") or ""),
     )
 
 

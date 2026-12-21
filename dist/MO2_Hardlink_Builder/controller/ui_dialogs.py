@@ -221,12 +221,13 @@ class ReviewActionDelegate(QStyledItemDelegate):
 
     def createEditor(self, parent, option, index):
         row = self.data_obj.row_by_key(index.data(USER_ROLE))
-        choices = choices_for(row) if row is not None else ()
+        choices = choices_for(row, self.data_obj.mode) if row is not None else ()
         if not choices:
             return None
         editor = QComboBox(parent)
         for action in choices:
-            editor.addItem(ACTION_LABELS.get(action, action), action)
+            label = self.data_obj.option_label(row, action) if row is not None else ACTION_LABELS.get(action, action)
+            editor.addItem(label, action)
         return editor
 
     def paint(self, painter, option, index):
@@ -278,21 +279,36 @@ class ReviewActionDelegate(QStyledItemDelegate):
 class ReviewDialog(QDialog):
     """CP2077-only native Review UI: flat table, delegate action editor, inline diff."""
 
-    def __init__(self, model: PreviewModel, parent=None, profile_key="", rows=None):
+    def __init__(self, model: PreviewModel, parent=None, profile_key="", rows=None, mode=None):
         super().__init__(parent)
         self.model = model
+        self.mode = str(mode or getattr(model, "mode", None) or "redeploy")
         self.choice = None
         self._profile_key = str(profile_key or "")
         raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
-        self.data = ReviewTableData(raw_rows)
+        base_counts = dict(getattr(model, "restore_counts", ()) or ())
+        self.data = ReviewTableData(raw_rows, mode=self.mode, base_counts=base_counts)
         self.review_state = self.data.state
         self.setWindowTitle("External Changes Review")
+        if self.mode == "restore":
+            self.setWindowTitle("Restore Review")
         self.resize(1040, 660)
         layout = QVBoxLayout(self)
 
-        heading = QLabel(str(model.subtitle or "Review runtime drift and new unmanaged files before applying."))
+        default_heading = (
+            "Review restore exceptions before returning the game root to Clean."
+            if self.mode == "restore"
+            else "Review runtime drift and new unmanaged files before applying."
+        )
+        heading = QLabel(str(model.subtitle or default_heading))
         heading.setWordWrap(True)
         layout.addWidget(heading)
+        notices = [str(item) for item in (getattr(model, "warnings", ()) or ()) if str(item).strip()]
+        if notices:
+            notice_label = QLabel("\n".join(notices))
+            notice_label.setWordWrap(True)
+            notice_label.setProperty("restoreNotice", True)
+            layout.addWidget(notice_label)
 
         badge_row = QHBoxLayout()
         badges = list(getattr(model, "badges", ()) or ()) or list(build_domain_badges(raw_rows))
@@ -367,7 +383,7 @@ class ReviewDialog(QDialog):
         for key in (
             "Path", "Domain", "State", "Owner", "Baseline", "Backup",
             "Method", "st_ino", "st_dev", "Deploy nlink", "Live nlink", "Hardlink rule", "Rule",
-            "Source", "Planned effect",
+            "Source", "Overwrite target", "Incoming file", "Blocked reason", "Planned effect",
         ):
             value = QLabel("-")
             value.setWordWrap(True)
@@ -406,15 +422,24 @@ class ReviewDialog(QDialog):
         self.scope_combo.setCurrentIndex(max(0, self.scope_combo.findData(DEFAULT_BULK_SCOPE)))
         bulk.addWidget(self.scope_combo)
         self.bulk_buttons = {}
-        for label, action, confirm in (
-            ("Set Overwrite", "overwrite", False),
-            ("Set Reuse Staged File", "reuse", False),
-            ("Set Keep Deleted", "keep", False),
-            ("Move to Overwrite", "move_overwrite", False),
-            ("Ignore", "ignore", False),
-            ("Delete...", "delete", True),
-            ("Clean...", "delete_logs", True),
-        ):
+        if self.mode == "restore":
+            bulk_specs = (
+                ("Move to Overwrite", "move_overwrite", False),
+                ("Ignore", "ignore", False),
+                ("Delete...", "delete", True),
+                ("Clean...", "delete_logs", True),
+            )
+        else:
+            bulk_specs = (
+                ("Set Overwrite", "overwrite", False),
+                ("Set Reuse Staged File", "reuse", False),
+                ("Set Keep Deleted", "keep", False),
+                ("Move to Overwrite", "move_overwrite", False),
+                ("Ignore", "ignore", False),
+                ("Delete...", "delete", True),
+                ("Clean...", "delete_logs", True),
+            )
+        for label, action, confirm in bulk_specs:
             button = QPushButton(label)
             button.clicked.connect(
                 lambda checked=False, a=action, c=confirm: self._bulk(a, c)
@@ -430,6 +455,14 @@ class ReviewDialog(QDialog):
 
         self._matches_label = QLabel("")
         layout.addWidget(self._matches_label)
+        self.empty_label = QLabel(
+            "No exceptions or conflicts found. Ready to restore game root to Clean."
+            if self.mode == "restore"
+            else "No external changes found."
+        )
+        self.empty_label.setWordWrap(True)
+        self.empty_label.setVisible(len(raw_rows) == 0)
+        layout.addWidget(self.empty_label)
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
@@ -439,7 +472,7 @@ class ReviewDialog(QDialog):
         self.preview_button = QPushButton("Preview Changes")
         self.preview_button.clicked.connect(self._refresh_all)
         button_row.addWidget(self.preview_button)
-        self.apply_button = QPushButton(str(model.confirm_label or "Apply"))
+        self.apply_button = QPushButton(str(model.confirm_label or ("Restore" if self.mode == "restore" else "Apply")))
         self.apply_button.clicked.connect(self._apply)
         button_row.addWidget(self.apply_button)
         layout.addLayout(button_row)
@@ -504,6 +537,12 @@ class ReviewDialog(QDialog):
                 "fallbackWarnings": list(item.get("fallback_warnings") or ()),
                 "mod": item.get("mod") or item.get("owner") or "",
                 "owner": item.get("owner") or item.get("mod") or "Unmanaged",
+                "informational": bool(item.get("informational")),
+                "readOnly": bool(item.get("read_only") or item.get("readOnly")),
+                "generated": bool(item.get("generated")),
+                "overwritePath": item.get("overwrite_path") or item.get("overwritePath") or "",
+                "incomingPath": item.get("incoming_path") or item.get("incomingPath") or "",
+                "blockedReason": item.get("blocked_reason") or item.get("blockedReason") or "",
             })
             raw_rows.append(item)
         return raw_rows
@@ -555,9 +594,12 @@ class ReviewDialog(QDialog):
             except AttributeError:
                 yes = QMessageBox.Yes
                 buttons = QMessageBox.Yes | QMessageBox.No
+            label = "Clean..." if action == "delete" and self.mode == "restore" and any(
+                self.data.row_for_index(idx).get("domain") == LOGS_EPHEMERAL for idx in rows
+            ) else ACTION_LABELS.get(action, action)
             if QMessageBox.question(
                 self, "Confirm destructive action",
-                f"Apply {ACTION_LABELS.get(action, action)} to {len(rows)} row(s)?",
+                f"Apply {label} to {len(rows)} row(s)?",
                 buttons,
             ) != yes:
                 return
@@ -588,12 +630,19 @@ class ReviewDialog(QDialog):
             "Deploy nlink": overview["Deploy nlink"],
             "Live nlink": overview["Live nlink"],
             "Hardlink rule": (
-                "In-place edits reflect directly in staging and are not flagged as drift."
-                if str(row.get("method") or "hardlink") != "copy"
-                else "Copy mode; independent target."
+                "Restore does not relink captured files after capture."
+                if self.mode == "restore"
+                else (
+                    "In-place edits reflect directly in staging and are not flagged as drift."
+                    if str(row.get("method") or "hardlink") != "copy"
+                    else "Copy mode; independent target."
+                )
             ),
             "Rule": row.get("mutableRule") or row.get("mutable_rule") or "none",
             "Source": row.get("stagingPath") or row.get("source") or "unknown",
+            "Overwrite target": row.get("overwritePath") or row.get("overwrite_path") or "-",
+            "Incoming file": row.get("incomingPath") or row.get("incoming_path") or "-",
+            "Blocked reason": row.get("blockedReason") or row.get("blocked_reason") or "-",
             "Planned effect": self.data.consequence_detail(row),
         }
         for key, label in self.detail_labels.items():

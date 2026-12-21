@@ -282,12 +282,15 @@ class RestoreEngine:
             "identity_conflicts": [],
             "sweep_skipped": None,
             "baselineStale": None,
+            "ignored_noise": [],
+            "missing_entries": [],
         }
         baseline = load_baseline(self.state_dir)
         baseline_keys = set((baseline or {}).get("files") or {})
         for key, info in entries.items():
             target = self.game_root / info.get("preferredPath", info.get("preferred_path", key))
             if not long_exists(target):
+                result["missing_entries"].append(key)
                 continue
             if not long_is_file(target):
                 result["identity_conflicts"].append(key)
@@ -310,7 +313,11 @@ class RestoreEngine:
                 result["planned_capture"].append(key)
         for rel, gen in generated.items():
             target = self.game_root / gen.get("preferredPath", rel)
+            if not long_exists(target):
+                result["missing_entries"].append(rel)
+                continue
             if not long_is_file(target):
+                result["identity_conflicts"].append(rel)
                 continue
             expected = gen.get("sha256")
             if not expected:
@@ -345,7 +352,11 @@ class RestoreEngine:
                 result["sweep_skipped"] = "baseline-stale"
                 result["baselineStale"] = stale
             else:
-                untracked, _all_dirs = scan_game_tree(self.game_root, baseline, data, self.harvest_filter)
+                noise = []
+                untracked, _all_dirs = scan_game_tree(
+                    self.game_root, baseline, data, self.harvest_filter, noise_out=noise
+                )
+                result["ignored_noise"] = sorted(str(rel) for rel, _key in noise)
                 for rel, key in untracked:
                     src = self.game_root / rel
                     dst = self.overwrite_dir / rel
@@ -365,7 +376,7 @@ class RestoreEngine:
         )
         return result
 
-    def execute(self, data: dict, relink_after_capture: bool = False) -> dict:
+    def execute(self, data: dict, relink_after_capture: bool = False, resolutions=None) -> dict:
         entries = data.get("entries", {})
         generated = data.get("generated", {})
         backups = data.get("backups", {})
@@ -392,6 +403,8 @@ class RestoreEngine:
             "moved_to_overwrite": 0,
             "protected_blocked": [],
             "protected_basegame_deletions": 0,
+            "deleted_unmanaged": 0,
+            "cleaned_noise": 0,
             "relink_after_capture": bool(relink_after_capture),
         }
         result["runtimeCapture"] = result["captured_runtime"]
@@ -402,6 +415,7 @@ class RestoreEngine:
         runtime_parent_dirs = set()
         baseline = load_baseline(self.state_dir)
         baseline_keys = set((baseline or {}).get("files") or {})
+        actions = {normalize_key(k): v for k, v in (resolutions or {}).items()}
 
         def remember_parents(target: Path):
             try:
@@ -428,6 +442,12 @@ class RestoreEngine:
                 continue
             if not long_is_file(target):
                 result["identity_conflicts"].append(key)
+                continue
+            action = actions.get(normalize_key(key))
+            if action == "ignore":
+                result["ignored"] += 1
+                if normalize_key(key) in baseline_keys or key in backups:
+                    result["retained_backups"].append(key)
                 continue
             if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
                 # Baseline file without a verified backup is not ours to unlink.
@@ -475,6 +495,10 @@ class RestoreEngine:
 
         # 2. Remove or preserve the generated archive modlist.
         for rel, gen in generated.items():
+            action = actions.get(normalize_key(rel))
+            if action == "ignore":
+                result["ignored"] += 1
+                continue
             target = self.game_root / gen.get("preferredPath", rel)
             expected = gen.get("sha256")
             if long_is_file(target):
@@ -486,11 +510,14 @@ class RestoreEngine:
                 if actual != expected:
                     ow_dest = self.overwrite_dir / rel
                     ow_dest.parent.mkdir(parents=True, exist_ok=True)
-                    if long_exists(ow_dest) and sha256_file(ow_dest) != actual:
+                    if action == "keep_both" or (long_exists(ow_dest) and sha256_file(ow_dest) != actual):
                         conflict = recovery_root / rel
                         conflict.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(ensure_long_path(target), ensure_long_path(conflict))
+                        move_path(target, conflict)
                         result["overwrite_conflicts"].append(rel)
+                        result["generated_removed"] += 1
+                        remember_parents(target)
+                        continue
                     shutil.copy2(ensure_long_path(target), ensure_long_path(ow_dest))
                     result["generated_saved"] += 1
                 remove_file(target)
@@ -534,12 +561,28 @@ class RestoreEngine:
             result["baselineStale"] = stale
             result["harvest_skipped"] = True
             return result
+        noise = []
         untracked, _all_dirs = scan_game_tree(
-            self.game_root, baseline, data, self.harvest_filter
+            self.game_root, baseline, data, self.harvest_filter, noise_out=noise
         )
         _ = _all_dirs
         for rel, key in untracked:
+            requested = actions.get(normalize_key(key))
+            if requested == "ignore":
+                result["ignored"] += 1
+                continue
             src = self.game_root / rel
+            if requested == "delete":
+                if normalize_key(key) in baseline_keys:
+                    result["protected_blocked"].append(key)
+                    continue
+                try:
+                    remove_file(src)
+                    result["deleted_unmanaged"] += 1
+                    remember_runtime_parent(src)
+                except OSError as exc:
+                    result["sweep_failures"].append({"key": key, "error": str(exc)})
+                continue
             dst = self.overwrite_dir / rel
             try:
                 action = move_collision_safe(src, dst, recovery_root, rel)
@@ -560,6 +603,20 @@ class RestoreEngine:
                 result["overwrite_conflicts"].append(rel)
                 if not long_exists(src):
                     remember_runtime_parent(src)
+
+        for rel, key in noise:
+            if actions.get(normalize_key(key)) != "delete":
+                continue
+            if normalize_key(key) in baseline_keys:
+                result["protected_blocked"].append(key)
+                continue
+            src = self.game_root / rel
+            try:
+                remove_file(src)
+                result["cleaned_noise"] += 1
+                remember_runtime_parent(src)
+            except OSError as exc:
+                result["sweep_failures"].append({"key": key, "error": str(exc)})
 
         # 5. Remove empty directories created by deploy or runtime, never baseline dirs.
         candidate_dirs = set(deploy_parent_dirs) | set(runtime_parent_dirs)

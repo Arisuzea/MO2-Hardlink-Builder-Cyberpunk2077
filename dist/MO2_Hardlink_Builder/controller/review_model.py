@@ -60,7 +60,7 @@ def _backup_value(value):
 def _chips_for(row):
     status = row.get("status")
     chips = set()
-    if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+    if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted", "overwrite_conflict"):
         chips.add("Drift")
     if status == "new_unmanaged":
         chips.add("New unmanaged")
@@ -78,10 +78,12 @@ class ReviewTableData:
     ACTION_COLUMN = ACTION_COLUMN
     STATE_CHIPS = STATE_CHIPS
 
-    def __init__(self, rows, rules=None):
+    def __init__(self, rows, rules=None, mode="redeploy", base_counts=None):
         from . import ui_format
         from .external_rules import apply_rules
 
+        self.mode = mode
+        self.base_counts = dict(base_counts or {})
         if rules:
             raw = apply_rules(list(rows or []), list(rules))
         else:
@@ -113,10 +115,10 @@ class ReviewTableData:
             if not row.get("proof"):
                 row["proof"] = ui_format.proof_token(row)
             if not row.get("tooltip"):
-                row["tooltip"] = ui_format.row_tooltip(row)
+                row["tooltip"] = ui_format.row_tooltip(row, mode=self.mode)
             normalized.append(row)
         self.rows = normalized
-        self.state = ReviewState(self.rows)
+        self.state = ReviewState(self.rows, mode=self.mode)
 
     def row_count(self):
         return len(self.rows)
@@ -143,15 +145,28 @@ class ReviewTableData:
 
     def action(self, row):
         key = str(row.get("key"))
-        if not choices_for(row):
+        if not choices_for(row, self.mode):
             return None
         return self.state.resolutions.get(key)
+
+    def option_label(self, row, action):
+        if (self.mode == "restore" and action == "delete"
+                and row.get("domain") == LOGS_EPHEMERAL):
+            return "Clean..."
+        if (self.mode == "restore" and action == "ignore"
+                and row.get("status") in ("runtime_modified", "refchange", "both_changed", "srcdeleted")):
+            return "Leave on disk"
+        return ACTION_LABELS.get(action, str(action))
 
     def action_label(self, row):
         action = self.action(row)
         if action is None:
-            return "Blocked" if is_blocked(row) else "Unresolved"
-        return ACTION_LABELS.get(action, str(action))
+            if is_blocked(row):
+                return "Blocked"
+            if row.get("informational") or row.get("readOnly"):
+                return "Info"
+            return "Unresolved"
+        return self.option_label(row, action)
 
     def consequence(self, row):
         label = self._short_consequence(row)
@@ -163,11 +178,57 @@ class ReviewTableData:
         note = f"Legacy rule: {MAPPED_LABEL}; " if row.get("legacyKeepMapped") else ""
         return note + self._consequence_text(row)
 
+    def _short_consequence_restore(self, row, status, action):
+        if row.get("informational") or status == "deleted_runtime":
+            return "Drop manifest entry"
+        if status == "overwrite_conflict":
+            return "Keep both"
+        if status == "new_unmanaged":
+            return {
+                "move_overwrite": "Capture to overwrite",
+                "ignore": "Ignore",
+                "delete": "Delete",
+            }.get(action, "Review action")
+        if (status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL
+                or row.get("ephemeral")):
+            return {"ignore": "Ignore", "delete": "Clean..."}.get(action, "Review action")
+        if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+            return {
+                "ignore": "Leave on disk",
+                "move_overwrite": "Capture to overwrite",
+            }.get(action, "Review action")
+        return "Review action"
+
+    def _restore_consequence_text(self, row, status, action):
+        if row.get("informational") or status == "deleted_runtime":
+            return "Restore drops this manifest entry; no relink or restore from staging is needed"
+        if status == "overwrite_conflict":
+            return ("Keep both: incoming game file is saved under reports; "
+                    "existing overwrite/ file is kept unchanged")
+        if status == "new_unmanaged":
+            if action == "move_overwrite":
+                return "Move to overwrite/ once when Restore cleans the game root; relink_after_capture stays off"
+            if action == "ignore":
+                return "Leave the file on disk; Restore drops no manifest entry for it"
+            if action == "delete":
+                return "Delete after confirmation; basegame files are refused"
+        if status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL or row.get("ephemeral"):
+            if action == "delete":
+                return "Clean logs after confirmation; basegame files are refused"
+            return "Leave the log or ephemeral file in place in the game root"
+        if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+            if action == "move_overwrite":
+                return "Move the changed game file to overwrite/ once; Restore does not relink"
+            return "Leave the file on disk; Restore drops the manifest entry without touching the file"
+        return "Restore will apply the selected action"
+
     def _short_consequence(self, row):
         status = row.get("status")
         action = effective_action(row, self.action(row))
         if is_blocked(row):
             return "Blocked"
+        if self.mode == "restore":
+            return self._short_consequence_restore(row, status, action)
         if status == "new_unmanaged":
             return {
                 "move_overwrite": "Capture to overwrite",
@@ -203,7 +264,12 @@ class ReviewTableData:
         status = row.get("status")
         action = effective_action(row, self.action(row))
         if is_blocked(row):
+            reason = row.get("blockedReason")
+            if self.mode == "restore" and reason:
+                return f"Restore will not move or delete this file: {reason}"
             return "Deploy/Restore will not move or delete this file"
+        if self.mode == "restore":
+            return self._restore_consequence_text(row, status, action)
         if status == "new_unmanaged":
             if action == "move_overwrite":
                 return "Capture to overwrite and link when appropriate"
@@ -264,7 +330,7 @@ class ReviewTableData:
 
     def action_choices(self, row_index):
         row = self.row_for_index(row_index)
-        return choices_for(row) if row is not None else ()
+        return choices_for(row, self.mode) if row is not None else ()
 
     def set_action(self, row_index, action):
         row = self.row_for_index(row_index)
@@ -341,7 +407,7 @@ class ReviewTableData:
         rows = [row for row in source if row is not None]
         counts = {
             "overwrite": 0, "reuse": 0, "keep_deleted": 0,
-            "move_overwrite": 0, "ignore": 0, "delete": 0,
+            "move_overwrite": 0, "ignore": 0, "delete": 0, "keep_both": 0,
             "blocked": len(self.state.blocked_keys()),
             "unresolved": len(self.state.unresolved_keys()),
             "links": 0, "copies": 0, "backups": 0,
@@ -361,6 +427,8 @@ class ReviewTableData:
                 counts["ignore"] += 1
             elif action == "delete":
                 counts["delete"] += 1
+            elif action == "keep_both":
+                counts["keep_both"] += 1
             if row.get("method") == "copy":
                 counts["copies"] += 1
             else:
@@ -373,6 +441,17 @@ class ReviewTableData:
 
     def footer_text(self, indices=None):
         counts = self.summary_counts(indices)
+        if self.mode == "restore":
+            remove = counts["delete"] + int(self.base_counts.get("remove", 0))
+            restore_backups = int(self.base_counts.get("restore", 0))
+            protected = (counts["protected_basegame_deletions"]
+                         + int(self.base_counts.get("protected", 0)))
+            return (
+                f"Plan: {remove} remove, {restore_backups} restore backups, "
+                f"{counts['move_overwrite']} move to overwrite, {counts['keep_both']} conflicts, "
+                f"{counts['ignore']} ignored, {counts['blocked']} blocked. "
+                f"Protected basegame deletions: {protected}."
+            )
         return (
             f"Plan: {counts['overwrite']} overwrite, {counts['reuse']} reuse, "
             f"{counts['keep_deleted']} keep deleted, {counts['move_overwrite']} new to overwrite, "
@@ -385,4 +464,7 @@ class ReviewTableData:
     def apply_enabled(self):
         if not self.state.can_apply:
             return False
-        return self.summary_counts()["protected_basegame_deletions"] == 0
+        counts = self.summary_counts()
+        if self.mode == "restore" and int(self.base_counts.get("protected", 0)):
+            return False
+        return counts["protected_basegame_deletions"] == 0

@@ -6,6 +6,7 @@ STATUS_LABELS = {
     "runtime_modified": "Runtime modified",
     "refchange": "Broken hardlink",
     "both_changed": "Both changed",
+    "overwrite_conflict": "Overwrite conflict",
     "deleted_runtime": "Deleted at runtime",
     "srcdeleted": "Staging source missing",
     "new_unmanaged": "New unmanaged",
@@ -22,6 +23,7 @@ ACTION_LABELS = {
     "move_overwrite": "Move to Overwrite",
     "ignore": "Ignore",
     "delete": "Delete",
+    "keep_both": "Keep Both (save incoming to reports)",
 }
 
 MAPPED_LABEL = "Keep Deleted -> Overwrite (modified)"
@@ -36,10 +38,29 @@ def is_blocked(row) -> bool:
     return bool(row.get("blocked") or row.get("protectedBlocked"))
 
 
-def choices_for(row) -> tuple:
+def _is_logs_ephemeral(row, status) -> bool:
+    return status == "ephemeral" or bool(row.get("ephemeral")) or row.get("domain") == LOGS_EPHEMERAL
+
+
+def choices_for(row, mode="redeploy") -> tuple:
     if is_blocked(row):
         return ()
     status = row.get("status")
+    if mode == "restore":
+        if row.get("informational") or row.get("readOnly") or status == "deleted_runtime":
+            return ()
+        if status == "overwrite_conflict":
+            return ("keep_both",)
+        if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+            return ("move_overwrite", "ignore") if row.get("generated") else ("ignore", "move_overwrite")
+        if status in ("new_unmanaged", "ephemeral"):
+            if (_is_logs_ephemeral(row, status) or row.get("baseline")
+                    or row.get("protected") or row.get("readOnly")):
+                if row.get("baseline") or row.get("protected") or row.get("readOnly"):
+                    return ("ignore",)
+                return ("ignore", "delete")
+            return ("move_overwrite", "ignore", "delete")
+        return ()
     if status == "deleted_runtime":
         return ("reuse", "keep")
     if status == "srcdeleted":
@@ -53,10 +74,22 @@ def choices_for(row) -> tuple:
     return ("overwrite", "reuse")
 
 
-def default_action(row):
+def default_action(row, mode="redeploy"):
     if is_blocked(row):
         return None
     status = row.get("status")
+    if mode == "restore":
+        if row.get("informational") or row.get("readOnly") or status == "deleted_runtime":
+            return None
+        if status == "overwrite_conflict":
+            return "keep_both"
+        if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
+            return "move_overwrite" if row.get("generated") else "ignore"
+        if status in ("new_unmanaged", "ephemeral"):
+            if _is_logs_ephemeral(row, status) or row.get("baseline") or row.get("protected"):
+                return "ignore"
+            return "move_overwrite"
+        return None
     if status == "deleted_runtime":
         return "reuse"
     if status == "srcdeleted":
@@ -70,11 +103,11 @@ def default_action(row):
     return "overwrite"
 
 
-def initial_default(row):
+def initial_default(row, mode="redeploy"):
     rule_action = row.get("ruleDefaultAction") if row.get("matchedRule") else None
-    if rule_action and rule_action in choices_for(row):
+    if rule_action and rule_action in choices_for(row, mode):
         return rule_action
-    return default_action(row)
+    return default_action(row, mode)
 
 
 def effective_action(row, clicked):
@@ -92,9 +125,10 @@ def is_mapped(row, clicked) -> bool:
 
 
 class ReviewState:
-    def __init__(self, rows, rules=None):
+    def __init__(self, rows, rules=None, mode="redeploy"):
         from .external_rules import apply_rules
 
+        self.mode = mode
         if rules is None:
             self.rows = [dict(row) for row in (rows or [])]
         else:
@@ -103,8 +137,8 @@ class ReviewState:
         self.resolutions = {}
         for row in self.rows:
             key = str(row.get("key"))
-            default = initial_default(row)
-            if default and default in choices_for(row):
+            default = initial_default(row, self.mode)
+            if default and default in choices_for(row, self.mode):
                 self.resolutions[key] = default
 
     def row(self, key):
@@ -114,7 +148,7 @@ class ReviewState:
         row = self.row(key)
         if row is None:
             return False
-        if action not in choices_for(row):
+        if action not in choices_for(row, self.mode):
             return False
         self.resolutions[str(key)] = action
         return True
@@ -133,8 +167,8 @@ class ReviewState:
         changed = 0
         for row in self.rows:
             key = str(row.get("key"))
-            default = initial_default(row)
-            if default and default in choices_for(row) and key not in self.resolutions:
+            default = initial_default(row, self.mode)
+            if default and default in choices_for(row, self.mode) and key not in self.resolutions:
                 self.resolutions[key] = default
                 changed += 1
         return changed
@@ -146,7 +180,7 @@ class ReviewState:
         unresolved = []
         for row in self.rows:
             key = str(row.get("key"))
-            choices = choices_for(row)
+            choices = choices_for(row, self.mode)
             if not choices:
                 continue
             if key not in self.resolutions or self.resolutions[key] not in choices:

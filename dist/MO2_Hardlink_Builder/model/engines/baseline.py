@@ -225,7 +225,7 @@ def manifest_tracked_keys(manifest) -> set:
     return tracked
 
 
-def scan_game_tree(game_root, baseline, manifest, harvest_filter=None):
+def scan_game_tree(game_root, baseline, manifest, harvest_filter=None, noise_out=None):
     """Return (untracked [(rel, key)], all_dirs) skipping links/junctions and noise."""
     game_root = Path(game_root)
     known = set((baseline or {}).get("files") or {}) | manifest_tracked_keys(manifest)
@@ -247,10 +247,14 @@ def scan_game_tree(game_root, baseline, manifest, harvest_filter=None):
             rel = full.relative_to(game_root).as_posix()
             key = normalize_key(rel)
             if harvest_filter is not None and harvest_filter.is_path_excluded(key):
+                if noise_out is not None and key not in known:
+                    noise_out.append((rel, key))
                 continue
             if key not in known:
                 untracked.append((rel, key))
     untracked.sort(key=lambda item: item[1])
+    if noise_out is not None:
+        noise_out.sort(key=lambda item: item[1])
     return untracked, all_dirs
 
 
