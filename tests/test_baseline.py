@@ -311,10 +311,9 @@ class BaselineTests(unittest.TestCase):
 
     def test_baseline_capture_excludes_ephemeral_and_rotated_logs(self):
         ephemeral = {
-            "red4ext/plugins/redscope/redscope-internal.log.1": "rotated",
             "r6/logs/run.log.2": "rotated log",
             "bin/x64/plugins/AdvancedCrashReporter/reports/report.txt": "report",
-            "red4ext/plugins/redscope/crashes/crash.dmp": "dump",
+            "r6/storages/SomeFramework/crashes/crash.dmp": "dump",
             "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3-wal": "wal",
             "r6/config/scratch.tmp": "tmp",
         }
@@ -353,24 +352,24 @@ class BaselineTests(unittest.TestCase):
         result = engine.refresh_baseline()
         self.assertEqual(result["skippedLinked"], [])
 
-    def test_refresh_baseline_refuses_known_runtime_artifacts(self):
+    def test_refresh_baseline_excludes_generic_noise_and_keeps_vanilla(self):
         engine = self.f.engine()
         engine.deploy()
         engine.restore()
-        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "{}")
-        self.f.write_game("red4ext/plugins/redscope/redscope-internal.log.1", "log")
-        with self.assertRaises(RuntimeError) as ctx:
-            engine.refresh_baseline()
-        self.assertIn("combatevolved.cached.json", str(ctx.exception))
-        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "")
-        (self.f.game / "r6/storages/RedscriptConfigFramework/combatevolved.cached.json").unlink()
-        self.f.write_game("r6/storages/RedscriptConfigFramework/combatevolved.cached.json", "{}")
-        # The rotated redscope log is excluded by the filter, but the cached JSON must be removed.
-        with self.assertRaises(RuntimeError):
-            engine.refresh_baseline()
-        (self.f.game / "r6/storages/RedscriptConfigFramework/combatevolved.cached.json").unlink()
+        noise = {
+            "r6/logs/run.log.2": "rotated",
+            "bin/x64/plugins/AdvancedCrashReporter/reports/report.txt": "report",
+            "r6/storages/SomeFramework/crashes/crash.dmp": "dump",
+        }
+        for rel, text in noise.items():
+            self.f.write_game(rel, text)
+        self.f.write_game("r6/config/vanilla.json", "{}")
         result = engine.refresh_baseline()
         self.assertGreater(result["files"], 0)
+        baseline = self.read_baseline()
+        self.assertIn("r6/config/vanilla.json", baseline["files"])
+        for rel in noise:
+            self.assertNotIn(rel, baseline["files"])
 
     def test_stale_baseline_blocks_protected_unlink(self):
         engine = self.f.engine()

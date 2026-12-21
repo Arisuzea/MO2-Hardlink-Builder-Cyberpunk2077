@@ -637,9 +637,8 @@ class HardlinkController:
             return
         question = (
             "Capture the current game folder as the clean baseline?\n\n"
-            "Before refreshing, confirm r6/storages/RedscriptConfigFramework/combatevolved.cached.json "
-            "and red4ext/plugins/redscope/redscope-internal.log.1 (and their runtime folders) are "
-            "absent or excluded so they are not re-captured."
+            "Before refreshing, confirm no leftover mod or framework files remain "
+            "in the game folder."
         )
         try:
             buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No

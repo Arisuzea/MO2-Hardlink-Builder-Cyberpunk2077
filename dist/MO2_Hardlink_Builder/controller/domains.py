@@ -34,7 +34,6 @@ _EPHEMERAL_BASENAME_PATTERNS = (
     "*.sqlite3-shm",
     "desktop.ini",
     "thumbs.db",
-    "redscope-internal.log*",
 )
 
 _EPHEMERAL_PREFIXES = (
@@ -43,8 +42,6 @@ _EPHEMERAL_PREFIXES = (
     "engine/cache/",
     "bin/x64/plugins/cyber_engine_tweaks/logs/",
     "bin/x64/plugins/advancedcrashreporter/reports/",
-    "red4ext/plugins/redscope/crashes/",
-    "red4ext/plugins/redscope/redscope-internal.log",
 )
 
 _CONFIG_EXTENSIONS = (

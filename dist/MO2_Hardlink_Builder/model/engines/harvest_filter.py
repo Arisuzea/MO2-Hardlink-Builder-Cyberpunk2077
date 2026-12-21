@@ -29,8 +29,6 @@ DEFAULT_RULES = (
     "engine/cache/",
     "bin/x64/plugins/cyber_engine_tweaks/logs/",
     "bin/x64/plugins/advancedcrashreporter/reports/",
-    "red4ext/plugins/redscope/crashes/",
-    "red4ext/plugins/redscope/redscope-internal.log*",
 )
 
 DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
@@ -42,8 +40,7 @@ DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
 #   *.sqlite3-journal, *.sqlite3-wal, *.sqlite3-shm,
 #   desktop.ini, thumbs.db, r6/logs/, red4ext/logs/, engine/cache/,
 #   bin/x64/plugins/cyber_engine_tweaks/logs/,
-#   bin/x64/plugins/advancedcrashreporter/reports/,
-#   red4ext/plugins/redscope/crashes/, red4ext/plugins/redscope/redscope-internal.log*
+#   bin/x64/plugins/advancedcrashreporter/reports/
 """
 
 

@@ -60,10 +60,6 @@ PLUGIN_VERSION = "6.5.0"
 SCHEMA_VERSION = 1
 RUN_SESSION_FILE = "run_session.json"
 LAST_SWEEP_FILE = "last_sweep.json"
-BASELINE_HYGIENE_KEYS = (
-    "r6/storages/redscriptconfigframework/combatevolved.cached.json",
-    "red4ext/plugins/redscope/redscope-internal.log.1",
-)
 ONE_GIB = 1024 * 1024 * 1024
 MAX_DIFF_BYTES = 1024 * 1024
 MAX_DIFF_CHARS = 6000
@@ -1917,13 +1913,6 @@ class DeploymentEngine:
                 raise RuntimeError(
                     "Game root contains linked files; cannot refresh clean baseline: "
                     + ", ".join(data["skippedLinked"])
-                )
-            recaptured = [key for key in BASELINE_HYGIENE_KEYS if key in (data.get("files") or {})]
-            if recaptured:
-                raise RuntimeError(
-                    "Refresh blocked: runtime artifacts would re-enter the clean baseline: "
-                    + ", ".join(recaptured)
-                    + ". Remove them from the game root (they belong in overwrite/) and retry."
                 )
             write_baseline(self.state_dir, data)
             return {
