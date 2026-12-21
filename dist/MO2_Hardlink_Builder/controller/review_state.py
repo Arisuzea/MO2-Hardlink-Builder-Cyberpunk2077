@@ -70,6 +70,13 @@ def default_action(row):
     return "overwrite"
 
 
+def initial_default(row):
+    rule_action = row.get("ruleDefaultAction") if row.get("matchedRule") else None
+    if rule_action and rule_action in choices_for(row):
+        return rule_action
+    return default_action(row)
+
+
 def effective_action(row, clicked):
     if clicked is None:
         return None
@@ -96,7 +103,7 @@ class ReviewState:
         self.resolutions = {}
         for row in self.rows:
             key = str(row.get("key"))
-            default = row.get("ruleDefaultAction") or default_action(row)
+            default = initial_default(row)
             if default and default in choices_for(row):
                 self.resolutions[key] = default
 
@@ -126,7 +133,7 @@ class ReviewState:
         changed = 0
         for row in self.rows:
             key = str(row.get("key"))
-            default = row.get("ruleDefaultAction") or default_action(row)
+            default = initial_default(row)
             if default and default in choices_for(row) and key not in self.resolutions:
                 self.resolutions[key] = default
                 changed += 1
