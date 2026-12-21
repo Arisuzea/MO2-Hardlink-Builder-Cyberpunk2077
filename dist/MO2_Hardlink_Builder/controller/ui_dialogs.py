@@ -575,11 +575,25 @@ class FormattedDialog(QDialog):
 
         form = QFormLayout()
         form.setLabelAlignment(ALIGN_RIGHT)
+        try:
+            if FORM_ALL_NON_FIXED is not None:
+                form.setFieldGrowthPolicy(FORM_ALL_NON_FIXED)
+            if FORM_DONT_WRAP is not None:
+                form.setRowWrapPolicy(FORM_DONT_WRAP)
+        except Exception:
+            pass
         for key, value in rows:
             key_label = QLabel(str(key))
-            value_label = QLabel(str(value))
+            value_text = str(value)
+            value_label = QLabel(value_text)
             value_label.setWordWrap(True)
+            value_label.setSizePolicy(SIZE_POLICY_EXPANDING, SIZE_POLICY_MINIMUM_EXPANDING)
             value_label.setTextInteractionFlags(TEXT_SELECTABLE_BY_MOUSE)
+            explicit_lines = value_text.count("\n") + 1
+            approx_lines = max(explicit_lines, (len(value_text) + 54) // 55)
+            value_label.setMinimumHeight(
+                max(20, value_label.fontMetrics().lineSpacing() * approx_lines + 6)
+            )
             form.addRow(key_label, value_label)
         layout.addLayout(form)
 
