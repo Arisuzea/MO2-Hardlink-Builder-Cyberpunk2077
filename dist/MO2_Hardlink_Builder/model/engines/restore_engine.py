@@ -1,9 +1,11 @@
 """Restore engine: remove deployed paths, restore vanilla backups, sweep to overwrite."""
 
+import errno
 import hashlib
 import os
 import shutil
 import stat as stat_module
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -42,14 +44,29 @@ def move_path(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.replace(ensure_long_path(src), ensure_long_path(dst))
-    except OSError:
-        tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}")
-        shutil.copy2(ensure_long_path(src), ensure_long_path(tmp))
-        os.replace(ensure_long_path(tmp), ensure_long_path(dst))
+    except OSError as exc:
+        cross_volume = getattr(exc, "errno", None) == errno.EXDEV or getattr(exc, "winerror", None) == 17
+        if not cross_volume:
+            raise
+        tmp = dst.with_name(dst.name + f".tmp-{os.getpid()}-{time.time_ns()}")
         try:
+            with open(ensure_long_path(src), "rb") as source, open(ensure_long_path(tmp), "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+            try:
+                shutil.copystat(ensure_long_path(src), ensure_long_path(tmp))
+            except OSError:
+                pass
+            make_writable(dst)
+            os.replace(ensure_long_path(tmp), ensure_long_path(dst))
             os.unlink(ensure_long_path(src))
-        except OSError:
-            pass
+        finally:
+            try:
+                if os.path.exists(ensure_long_path(tmp)):
+                    os.unlink(ensure_long_path(tmp))
+            except OSError:
+                pass
 
 
 def remove_file(path: Path) -> None:
@@ -64,6 +81,8 @@ def identity_matches(target: Path, info: dict) -> bool:
         st = os.stat(ensure_long_path(target))
     except OSError:
         return False
+    if not stat_module.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 0) < 1:
+        return False
     inode = info.get("inode")
     if inode:
         if int(st.st_ino) != int(inode):
@@ -77,12 +96,69 @@ def identity_matches(target: Path, info: dict) -> bool:
         src_st = os.stat(ensure_long_path(source))
     except OSError:
         return False
-    if st.st_ino == src_st.st_ino or is_same_file(target, source):
+    if st.st_ino == src_st.st_ino and st.st_dev == src_st.st_dev:
+        return True
+    if is_same_file(target, source):
         return True
     try:
         return st.st_size == info.get("size") and sha256_file(target) == sha256_file(source)
     except OSError:
         return False
+
+
+def copy_identity_matches(target: Path, info: dict) -> bool:
+    try:
+        st = os.stat(ensure_long_path(target))
+    except OSError:
+        return False
+    if not stat_module.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 0) < 1:
+        return False
+    stored_sha = info.get("targetSha256")
+    if stored_sha:
+        try:
+            if st.st_size != int(info.get("targetSize", st.st_size)):
+                return False
+            return sha256_file(target) == stored_sha
+        except OSError:
+            return False
+    source = Path(info.get("source", ""))
+    try:
+        if is_same_file(target, source):
+            return True
+        src_st = os.stat(ensure_long_path(source))
+    except OSError:
+        return False
+    if st.st_size != src_st.st_size:
+        return False
+    try:
+        return sha256_file(target) == sha256_file(source)
+    except OSError:
+        return False
+
+
+def verify_backup_file(path: Path, binfo: dict):
+    """Return (ok, reason) for a recorded backup file."""
+    path = Path(path)
+    if not isinstance(binfo, dict):
+        return False, "no-backup-record"
+    try:
+        st = os.stat(ensure_long_path(path))
+    except OSError:
+        return False, "missing"
+    if not stat_module.S_ISREG(st.st_mode):
+        return False, "not-regular"
+    expected = binfo.get("sha256")
+    if not expected:
+        return False, "missing-sha"
+    try:
+        actual = sha256_file(path)
+    except OSError:
+        return False, "unreadable"
+    if actual != expected:
+        return False, "sha-mismatch"
+    if "size" in binfo and int(st.st_size) != int(binfo.get("size")):
+        return False, "size-mismatch"
+    return True, "ok"
 
 
 def remove_redundant_game_link(game_link: Path, overwrite_file: Path) -> bool:
@@ -138,11 +214,18 @@ class RestoreEngine:
         return identity_matches(target, info)
 
     def _has_restorable_backup(self, key, backups) -> bool:
+        ok, _reason = self._verify_backup(key, backups)
+        return ok
+
+    def _verify_backup(self, key, backups):
         binfo = (backups or {}).get(key)
         if not isinstance(binfo, dict):
-            return False
+            return False, "missing"
         backup_rel = binfo.get("backupPath") or f"backups/{key}"
-        return (self.state_dir / backup_rel).is_file()
+        return verify_backup_file(self.state_dir / backup_rel, binfo)
+
+    def _entry_method(self, key, info):
+        return info.get("method") or link_method_for_key(key)
 
     def _restore_copy_target(self, key, info, target, result, recovery_root, reports_dir, stamp, remember_parents):
         rel_target = info.get("preferredPath", key)
@@ -183,7 +266,106 @@ class RestoreEngine:
         remember_parents(target)
         result["removed"] += 1
 
-    def execute(self, data: dict) -> dict:
+    def preview(self, data: dict) -> dict:
+        """Read-only Restore plan. Never creates, moves, or deletes files."""
+        entries = data.get("entries", {})
+        generated = data.get("generated", {})
+        backups = data.get("backups", {})
+        result = {
+            "state": "Preview",
+            "planned_remove": [],
+            "planned_restore": [],
+            "planned_capture": [],
+            "protected_blocked": [],
+            "protected_basegame_deletions": 0,
+            "overwrite_conflicts": [],
+            "identity_conflicts": [],
+            "sweep_skipped": None,
+            "baselineStale": None,
+        }
+        baseline = load_baseline(self.state_dir)
+        baseline_keys = set((baseline or {}).get("files") or {})
+        for key, info in entries.items():
+            target = self.game_root / info.get("preferredPath", info.get("preferred_path", key))
+            if not target.exists():
+                continue
+            if not target.is_file():
+                result["identity_conflicts"].append(key)
+                continue
+            if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
+                result["protected_blocked"].append(key)
+                result["identity_conflicts"].append(key)
+                continue
+            method = self._entry_method(key, info)
+            if method == "copy":
+                if copy_target_modified(target, info):
+                    result["planned_capture"].append(key)
+                elif copy_identity_matches(target, info):
+                    result["planned_remove"].append(key)
+                else:
+                    result["identity_conflicts"].append(key)
+            elif self._identity_matches(target, info):
+                result["planned_remove"].append(key)
+            else:
+                result["planned_capture"].append(key)
+        for rel, gen in generated.items():
+            target = self.game_root / gen.get("preferredPath", rel)
+            if not target.is_file():
+                continue
+            expected = gen.get("sha256")
+            if not expected:
+                result["protected_blocked"].append(rel)
+                result["identity_conflicts"].append(rel)
+                continue
+            try:
+                actual = sha256_file(target)
+            except OSError:
+                result["identity_conflicts"].append(rel)
+                continue
+            if actual == expected:
+                result["planned_remove"].append(rel)
+            else:
+                result["planned_capture"].append(rel)
+        verified_backups = set()
+        for key, binfo in backups.items():
+            backup_rel = binfo.get("backupPath") or f"backups/{key}"
+            backup_file = self.state_dir / backup_rel
+            ok, _reason = verify_backup_file(backup_file, binfo)
+            if not ok:
+                continue
+            verified_backups.add(key)
+            target = self.game_root / binfo.get("preferredPath", key)
+            if not target.exists():
+                result["planned_restore"].append(key)
+        if baseline is None:
+            result["sweep_skipped"] = "baseline-missing"
+        else:
+            stale = baseline_stale_reason(baseline, self.game_root, baseline.get("gameExecutable"))
+            if stale:
+                result["sweep_skipped"] = "baseline-stale"
+                result["baselineStale"] = stale
+            else:
+                untracked, _all_dirs = scan_game_tree(self.game_root, baseline, data, self.harvest_filter)
+                for rel, key in untracked:
+                    src = self.game_root / rel
+                    dst = self.overwrite_dir / rel
+                    if dst.exists():
+                        if is_same_file(src, dst):
+                            result["planned_remove"].append(key)
+                        else:
+                            result["overwrite_conflicts"].append(rel)
+                            result["planned_capture"].append(key)
+                    else:
+                        result["planned_capture"].append(key)
+        result["protected_basegame_deletions"] = sum(
+            1 for key in result["planned_remove"]
+            if normalize_key(key) in baseline_keys
+            and normalize_key(key) not in verified_backups
+            and key not in result["planned_restore"]
+        )
+        return result
+
+    def execute(self, data: dict, relink_after_capture: bool = False) -> dict:
         entries = data.get("entries", {})
         generated = data.get("generated", {})
         backups = data.get("backups", {})
@@ -208,11 +390,16 @@ class RestoreEngine:
             "baselineStale": None,
             "sweep_failures": [],
             "moved_to_overwrite": 0,
+            "protected_blocked": [],
+            "protected_basegame_deletions": 0,
+            "relink_after_capture": bool(relink_after_capture),
         }
+        result["runtimeCapture"] = result["captured_runtime"]
         reports_dir = self.state_dir / "reports"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         recovery_root = reports_dir / f"overwrite-conflicts-{stamp}"
         deploy_parent_dirs = set()
+        runtime_parent_dirs = set()
         baseline = load_baseline(self.state_dir)
         baseline_keys = set((baseline or {}).get("files") or {})
 
@@ -225,6 +412,15 @@ class RestoreEngine:
             for i in range(1, len(parts) + 1):
                 deploy_parent_dirs.add("/".join(parts[:i]))
 
+        def remember_runtime_parent(target: Path):
+            try:
+                rel_parent = target.parent.relative_to(self.game_root)
+            except ValueError:
+                return
+            parts = rel_parent.parts
+            for i in range(1, len(parts) + 1):
+                runtime_parent_dirs.add("/".join(parts[:i]))
+
         # 1. Remove deployed entries when their identity still matches.
         for key, info in entries.items():
             target = self.game_root / info.get("preferredPath", info.get("preferred_path", key))
@@ -234,10 +430,15 @@ class RestoreEngine:
                 result["identity_conflicts"].append(key)
                 continue
             if normalize_key(key) in baseline_keys and not self._has_restorable_backup(key, backups):
-                # Baseline file with no backup is not ours to unlink.
+                # Baseline file without a verified backup is not ours to unlink.
+                result["protected_blocked"].append(key)
                 result["identity_conflicts"].append(key)
                 continue
-            if link_method_for_key(key) == "copy":
+            method = self._entry_method(key, info)
+            if method == "copy":
+                if not copy_target_modified(target, info) and not copy_identity_matches(target, info):
+                    result["identity_conflicts"].append(key)
+                    continue
                 try:
                     self._restore_copy_target(
                         key, info, target, result, recovery_root,
@@ -277,8 +478,12 @@ class RestoreEngine:
             target = self.game_root / gen.get("preferredPath", rel)
             expected = gen.get("sha256")
             if target.is_file():
+                if not expected:
+                    result["protected_blocked"].append(rel)
+                    result["identity_conflicts"].append(rel)
+                    continue
                 actual = sha256_file(target)
-                if expected and actual != expected:
+                if actual != expected:
                     ow_dest = self.overwrite_dir / rel
                     ow_dest.parent.mkdir(parents=True, exist_ok=True)
                     if ow_dest.exists() and sha256_file(ow_dest) != actual:
@@ -329,9 +534,10 @@ class RestoreEngine:
             result["baselineStale"] = stale
             result["harvest_skipped"] = True
             return result
-        untracked, all_dirs = scan_game_tree(
+        untracked, _all_dirs = scan_game_tree(
             self.game_root, baseline, data, self.harvest_filter
         )
+        _ = _all_dirs
         for rel, key in untracked:
             src = self.game_root / rel
             dst = self.overwrite_dir / rel
@@ -343,16 +549,20 @@ class RestoreEngine:
             if action == "moved":
                 result["harvested"] += 1
                 result["moved_to_overwrite"] += 1
+                remember_runtime_parent(src)
             elif action == "samefile":
                 if remove_redundant_game_link(src, dst):
                     result["samefile_removed"].append(key)
+                    remember_runtime_parent(src)
                 else:
                     result["samefile_skipped"].append(key)
             else:
                 result["overwrite_conflicts"].append(rel)
+                if not src.exists():
+                    remember_runtime_parent(src)
 
         # 5. Remove empty directories created by deploy or runtime, never baseline dirs.
-        candidate_dirs = set(deploy_parent_dirs) | set(all_dirs)
+        candidate_dirs = set(deploy_parent_dirs) | set(runtime_parent_dirs)
         result["removed_dirs"] = prune_empty_dirs(
             self.game_root, candidate_dirs, baseline.get("dirs") or []
         )

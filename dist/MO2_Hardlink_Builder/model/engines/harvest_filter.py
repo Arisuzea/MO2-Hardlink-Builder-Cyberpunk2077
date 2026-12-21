@@ -8,11 +8,14 @@ logger = logging.getLogger(__name__)
 
 FILTER_FILE_NAME = "harvest_filters.txt"
 DEFAULT_FILTER_PATH = Path(__file__).resolve().parents[2] / FILTER_FILE_NAME
+FILTER_VERSION = "2"
 
 # Patterns are matched against a lowercase game-root-relative path.
 # A pattern without "/" matches the entry basename at any depth.
 DEFAULT_RULES = (
     "*.log",
+    "*.log.*",
+    "*.previous.log",
     "*.dmp",
     "crash_log_*",
     "*.tmp",
@@ -27,6 +30,7 @@ DEFAULT_RULES = (
     "bin/x64/plugins/cyber_engine_tweaks/logs/",
     "bin/x64/plugins/advancedcrashreporter/reports/",
     "red4ext/plugins/redscope/crashes/",
+    "red4ext/plugins/redscope/redscope-internal.log*",
 )
 
 DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
@@ -34,10 +38,12 @@ DEFAULT_FILTER_TEXT = """# Harvest and deploy noise filter
 # A pattern without / matches a file name at any depth.
 # A trailing / matches a directory and everything below it.
 # Built-in Cyberpunk noise rules are always applied:
-#   *.log, *.dmp, crash_log_*, *.tmp, *.sqlite3-journal, *.sqlite3-wal, *.sqlite3-shm,
+#   *.log, *.log.*, *.previous.log, *.dmp, crash_log_*, *.tmp,
+#   *.sqlite3-journal, *.sqlite3-wal, *.sqlite3-shm,
 #   desktop.ini, thumbs.db, r6/logs/, red4ext/logs/, engine/cache/,
 #   bin/x64/plugins/cyber_engine_tweaks/logs/,
-#   bin/x64/plugins/advancedcrashreporter/reports/, red4ext/plugins/redscope/crashes/
+#   bin/x64/plugins/advancedcrashreporter/reports/,
+#   red4ext/plugins/redscope/crashes/, red4ext/plugins/redscope/redscope-internal.log*
 """
 
 
@@ -67,6 +73,7 @@ def _glob_to_regex(pattern: str) -> str:
 class HarvestFilter:
     def __init__(self, rule_lines=()):
         self._rules = []
+        self._lines = []
         seen = set()
 
         def add(raw):
@@ -80,11 +87,20 @@ class HarvestFilter:
                 return
             basename_only = "/" not in body
             self._rules.append((re.compile(_glob_to_regex(body)), dir_only, basename_only))
+            self._lines.append(line)
 
         for rule in DEFAULT_RULES:
             add(rule)
         for rule in rule_lines:
             add(rule)
+
+    def lines(self):
+        return list(self._lines)
+
+    def fingerprint(self) -> str:
+        import hashlib
+
+        return hashlib.sha256("\n".join(self._lines).encode("utf-8")).hexdigest()
 
     @classmethod
     def load(cls, path=None):

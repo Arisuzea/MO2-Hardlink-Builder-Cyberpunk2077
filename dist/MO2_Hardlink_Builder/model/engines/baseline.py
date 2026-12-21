@@ -10,9 +10,14 @@ from ..state import atomic_write_json, now_iso, read_json
 from .path_utils import ensure_long_path, is_same_file, normalize_key
 
 BASELINE_FILE = "clean_baseline.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_GAME_EXE = "bin/x64/Cyberpunk2077.exe"
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
+PROTECTED_RULES = (
+    "bin/x64/cyberpunk2077.exe",
+    "archive/pc/content/",
+    "r6/cache/",
+)
 _VERSION_API = None
 
 
@@ -112,10 +117,14 @@ def is_link_or_junction(path) -> bool:
     return False
 
 
-def capture_baseline(game_root, game_executable, harvest_filter=None):
+def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes=None):
+    from .harvest_filter import FILTER_VERSION
+
     game_root = Path(game_root)
     files = {}
     dirs = set()
+    skipped_linked = []
+    inodes = set(mod_inodes or ())
     for root, dir_names, file_names in os.walk(str(game_root), followlinks=False):
         kept = []
         for dir_name in dir_names:
@@ -140,18 +149,28 @@ def capture_baseline(game_root, game_executable, harvest_filter=None):
                 continue
             if not stat.S_ISREG(st.st_mode):
                 continue
+            if getattr(st, "st_nlink", 1) > 1 or (int(st.st_dev), int(st.st_ino)) in inodes:
+                skipped_linked.append(key)
+                continue
             files[key] = {
                 "size": int(st.st_size),
                 "mtimeNs": int(st.st_mtime_ns),
             }
+    rules = harvest_filter.lines() if harvest_filter is not None else []
+    filter_hash = harvest_filter.fingerprint() if harvest_filter is not None else None
     return {
         "schemaVersion": SCHEMA_VERSION,
+        "filterVersion": FILTER_VERSION,
+        "filterHash": filter_hash,
+        "ephemeralRules": rules,
+        "protectedRules": list(PROTECTED_RULES),
         "createdAt": now_iso(),
         "gameRoot": str(game_root),
         "gameExecutable": str(game_executable).replace("\\", "/"),
         "exeFingerprint": exe_fingerprint(game_root, game_executable),
         "files": dict(sorted(files.items())),
         "dirs": sorted(dirs),
+        "skippedLinked": sorted(set(skipped_linked)),
     }
 
 
@@ -163,6 +182,8 @@ def load_baseline(state_dir):
     if not isinstance(data, dict):
         return None
     if not isinstance(data.get("files"), dict) or not isinstance(data.get("dirs"), list):
+        return None
+    if data.get("schemaVersion") not in (1, 2):
         return None
     return data
 
