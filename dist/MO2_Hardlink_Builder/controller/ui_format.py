@@ -75,7 +75,6 @@ class PreviewModel:
     mode: str
     review: Optional["ExternalReviewModel"] = None
     badges: Tuple["DomainBadge", ...] = ()
-    footer: str = ""
     restore_counts: Tuple[Tuple[str, int], ...] = ()
 
 
@@ -157,7 +156,6 @@ class StatusStripState:
     restore_action_label: Optional[str]
     warning: bool
     review_count: int
-    badges: Tuple[DomainBadge, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1085,7 +1083,6 @@ def build_restore_preview(
             title="Restore Exceptions",
         ),
         badges=build_domain_badges(models),
-        footer=f"Protected basegame deletions: {format_int(protected)}.",
         restore_counts=(("remove", len(planned_remove)), ("restore", planned_restore), ("protected", protected)),
     )
 
@@ -1302,7 +1299,6 @@ def build_reconcile_preview(
         mode="reconcile",
         review=review,
         badges=badges,
-        footer="Protected basegame deletions: 0.",
     )
 
 
@@ -1678,8 +1674,6 @@ def build_status_strip(
     blocked_count: int = 0,
     baseline_warning: str = "",
     last_operation: Optional[str] = None,
-    progress_text: str = "",
-    rows: Optional[Sequence[Any]] = None,
     dirty_reason: str = "",
 ) -> StatusStripState:
     toolbar = build_toolbar_state(
@@ -1694,8 +1688,7 @@ def build_status_strip(
             restore_label = "Undo Deploy"
         elif last_operation in ("deploy", "reconcile"):
             restore_label = "Restore to Clean"
-    pill_text = f"Cyberpunk 2077: {progress_text}" if progress_text else toolbar.status_text
-    badges = build_domain_badges(rows) if rows is not None else ()
+    pill_text = toolbar.status_text
     return StatusStripState(
         pill_text=pill_text,
         pill_tooltip=toolbar.primary_tooltip,
@@ -1704,7 +1697,6 @@ def build_status_strip(
         restore_action_label=restore_label,
         warning=toolbar.warning,
         review_count=actionable,
-        badges=badges,
     )
 
 
