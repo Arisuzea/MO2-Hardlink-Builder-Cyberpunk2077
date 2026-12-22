@@ -7,8 +7,7 @@ from .fallback_tools import (
     FallbackSettingsTool,
 )
 
-PLUGIN_VERSION = (6, 5, 0)
-PLUGIN_VERSION_TEXT = ".".join(map(str, PLUGIN_VERSION))
+from .model.version import PLUGIN_VERSION, PLUGIN_VERSION_TEXT
 
 
 class HardlinkBuilderPlugin(mobase.IPlugin):

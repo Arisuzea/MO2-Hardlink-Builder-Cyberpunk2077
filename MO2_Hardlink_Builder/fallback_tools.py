@@ -4,6 +4,7 @@ from pathlib import Path
 
 import mobase
 
+from .model.version import PLUGIN_VERSION
 from .qt_compat import QIcon
 
 
@@ -37,7 +38,7 @@ class _FallbackTool(mobase.IPluginTool):
         return f"Fallback Tools menu entry for Cyberpunk Hardlink Deploy: {self._label}."
 
     def version(self) -> mobase.VersionInfo:
-        return mobase.VersionInfo(6, 2, 0, mobase.ReleaseType.FINAL)
+        return mobase.VersionInfo(*PLUGIN_VERSION, mobase.ReleaseType.FINAL)
 
     def enabledByDefault(self) -> bool:
         from .ui_integration import fallback_tools_enabled

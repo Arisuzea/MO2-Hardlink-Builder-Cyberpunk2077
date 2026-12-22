@@ -63,7 +63,8 @@ from .scanner import (
     scan_profile,
 )
 
-PLUGIN_VERSION = "6.5.0"
+from ..version import PLUGIN_VERSION_TEXT
+
 SCHEMA_VERSION = 1
 RUN_SESSION_FILE = "run_session.json"
 LAST_SWEEP_FILE = "last_sweep.json"
@@ -2317,7 +2318,7 @@ class DeploymentEngine:
             generated[rel] = item
         return {
             "schemaVersion": SCHEMA_VERSION,
-            "pluginVersion": PLUGIN_VERSION,
+            "pluginVersion": PLUGIN_VERSION_TEXT,
             "profile": self.profile_name,
             "profilePath": str(self.profile_dir),
             "gameRoot": str(self.game_root),
