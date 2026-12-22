@@ -1063,7 +1063,8 @@ class HardlinkController:
                     self.open_review()
                 else:
                     parts = ", ".join(f"{key}: {value}" for key, value in model.rows[:5])
-                    self._status_message(f"{model.title}: {parts}", 9000)
+                    text = "; ".join([f"{model.title}: {parts}", *model.warnings])
+                    self._status_message(text, 9000)
             else:
                 title = "Redeploy" if operation == "reconcile" else operation.title()
                 QMessageBox.critical(

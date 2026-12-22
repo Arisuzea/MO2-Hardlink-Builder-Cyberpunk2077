@@ -284,6 +284,8 @@ def prune_empty_dirs(game_root, candidate_dirs, baseline_dirs) -> int:
             continue
         try:
             target = Path(ensure_long_path(game_root / rel_dir))
+            if is_link_or_junction(target):
+                continue
             if long_is_dir(target) and not any(target.iterdir()):
                 target.rmdir()
                 removed += 1

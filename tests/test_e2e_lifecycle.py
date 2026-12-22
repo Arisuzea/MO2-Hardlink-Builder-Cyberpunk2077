@@ -15,7 +15,7 @@ for entry in (str(PLUGIN), str(PROJECT)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
-from tests.test_phase1 import Fixture, tree_hash  # noqa: E402
+from tests.test_phase1 import Fixture, tree_dirs, tree_hash  # noqa: E402
 
 RCF_KEY = "r6/storages/redscriptconfigframework/1stncbank.json"
 RCF_REL = "r6/storages/RedscriptConfigFramework/1stNCBank.json"
@@ -32,7 +32,9 @@ class LifecycleTests(unittest.TestCase):
         self.f.write_mod("ModA", VANILLA_REL, "modded")
         self.f.write_mod("ModC", "r6/config/from_c.txt", "from C")
         game_before = tree_hash(self.f.game)
+        game_dirs_before = tree_dirs(self.f.game)
         mods_before = tree_hash(self.f.mods)
+        mods_dirs_before = tree_dirs(self.f.mods)
 
         first = self.f.engine(active=["ModA", "ModB", "ModC", "--- Section_separator"])
         self.assertEqual(first.deploy()["state"], "Deployed")
@@ -45,6 +47,7 @@ class LifecycleTests(unittest.TestCase):
         # Reorder swaps the RCF winner; removing ModC drops its deployed file.
         (self.f.mods / "ModC/r6/config/from_c.txt").unlink()
         mods_after_removal = tree_hash(self.f.mods)
+        mods_dirs_after_removal = tree_dirs(self.f.mods)
         reordered = self.f.engine(active=["ModB", "ModA", "--- Section_separator"])
         result = reordered.reconcile(resolutions={"r6/config/from_c.txt": "move_overwrite"})
         self.assertGreaterEqual(result["replaces"], 1)
@@ -61,7 +64,9 @@ class LifecycleTests(unittest.TestCase):
         restored = reordered.restore()
         self.assertEqual(restored["state"], "Clean")
         self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertEqual(tree_dirs(self.f.game), game_dirs_before)
         self.assertEqual(tree_hash(self.f.mods), mods_after_removal)
+        self.assertEqual(tree_dirs(self.f.mods), mods_dirs_after_removal)
         self.assertEqual(tree_hash(self.f.mods), {k: v for k, v in mods_before.items()
                                                   if not k.startswith("ModC/")})
         self.assertEqual((self.f.game / VANILLA_REL).read_text(encoding="utf-8"), "vanilla")

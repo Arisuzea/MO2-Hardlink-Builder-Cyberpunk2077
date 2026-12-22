@@ -11,12 +11,13 @@ from pathlib import Path
 
 from .baseline import (
     baseline_stale_reason,
+    is_link_or_junction,
     load_baseline,
     move_collision_safe,
     prune_empty_dirs,
     scan_game_tree,
 )
-from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_file, normalize_key
+from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_dir, long_is_file, normalize_key
 from .scanner import link_method_for_key
 
 GENERATED_MODLIST = "archive/pc/mod/modlist.txt"
@@ -405,6 +406,9 @@ class RestoreEngine:
             "protected_basegame_deletions": 0,
             "deleted_unmanaged": 0,
             "cleaned_noise": 0,
+            "removed_dirs": 0,
+            "remaining_dirs": 0,
+            "folder_cleanup_skipped": None,
             "relink_after_capture": bool(relink_after_capture),
         }
         result["runtimeCapture"] = result["captured_runtime"]
@@ -554,18 +558,19 @@ class RestoreEngine:
         if baseline is None:
             result["sweep_skipped"] = "baseline-missing"
             result["harvest_skipped"] = True
+            result["folder_cleanup_skipped"] = "baseline-missing"
             return result
         stale = baseline_stale_reason(baseline, self.game_root, baseline.get("gameExecutable"))
         if stale:
             result["sweep_skipped"] = "baseline-stale"
             result["baselineStale"] = stale
             result["harvest_skipped"] = True
+            result["folder_cleanup_skipped"] = "baseline-stale"
             return result
         noise = []
-        untracked, _all_dirs = scan_game_tree(
+        untracked, all_dirs = scan_game_tree(
             self.game_root, baseline, data, self.harvest_filter, noise_out=noise
         )
-        _ = _all_dirs
         for rel, key in untracked:
             requested = actions.get(normalize_key(key))
             if requested == "ignore":
@@ -618,9 +623,21 @@ class RestoreEngine:
             except OSError as exc:
                 result["sweep_failures"].append({"key": key, "error": str(exc)})
 
-        # 5. Remove empty directories created by deploy or runtime, never baseline dirs.
-        candidate_dirs = set(deploy_parent_dirs) | set(runtime_parent_dirs)
+        # 5. After the sweep, prune every empty non-baseline folder seen by the scan.
+        baseline_dirs = set(baseline.get("dirs") or [])
         result["removed_dirs"] = prune_empty_dirs(
-            self.game_root, candidate_dirs, baseline.get("dirs") or []
+            self.game_root, all_dirs, baseline_dirs
         )
+        remaining = 0
+        for rel_dir in all_dirs:
+            if normalize_key(rel_dir) + "/" in baseline_dirs:
+                continue
+            target = Path(ensure_long_path(self.game_root / rel_dir))
+            if long_is_dir(target) and not is_link_or_junction(target):
+                try:
+                    if any(target.iterdir()):
+                        remaining += 1
+                except OSError:
+                    pass
+        result["remaining_dirs"] = remaining
         return result

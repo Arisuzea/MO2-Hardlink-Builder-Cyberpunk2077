@@ -30,6 +30,16 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def tree_dirs(root: Path) -> list[str]:
+    if not root.exists():
+        return []
+    return [
+        p.relative_to(root).as_posix()
+        for p in sorted(root.rglob("*"))
+        if p.is_dir() and not p.is_symlink()
+    ]
+
+
 def tree_hash(root: Path) -> dict:
     if not root.exists():
         return {}

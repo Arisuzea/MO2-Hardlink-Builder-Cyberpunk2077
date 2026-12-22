@@ -1449,6 +1449,8 @@ def build_result_summary(
     generated_removed = int(payload.get("generated_removed", 0) or 0)
     generated_saved = int(payload.get("generated_saved", 0) or 0)
     removed_dirs = int(payload.get("removed_dirs", 0) or 0)
+    remaining_dirs = int(payload.get("remaining_dirs", 0) or 0)
+    folder_cleanup_skipped = payload.get("folder_cleanup_skipped")
     ignored = int(payload.get("ignored", 0) or 0)
     whitelisted = int(payload.get("whitelisted", 0) or 0)
     identity_conflicts = _safe_list(payload.get("identity_conflicts"))
@@ -1473,6 +1475,7 @@ def build_result_summary(
         ("Generated files removed", format_int(generated_removed)),
         ("Generated files saved", format_int(generated_saved)),
         ("Empty folders removed", format_int(removed_dirs)),
+        ("Folders left in place", format_int(remaining_dirs)),
         ("Same-file links cleared", format_int(len(samefile_removed))),
         ("Same-file links skipped", format_int(len(samefile_skipped))),
         ("Identity conflicts", format_int(len(identity_conflicts))),
@@ -1490,7 +1493,16 @@ def build_result_summary(
         warnings.append(f"{format_int(len(retained_backups))} vanilla backup(s) were retained because the target was occupied.")
     if harvest_skipped:
         reason = "baseline is missing or stale" if sweep_skipped else "cleanup sweep was skipped"
-        warnings.append(f"Runtime cleanup sweep was skipped because the {reason}.")
+        warnings.append(
+            f"Runtime cleanup sweep and folder cleanup were skipped because the {reason}."
+        )
+    elif folder_cleanup_skipped:
+        warnings.append("Folder cleanup was skipped because the clean baseline is missing or stale.")
+    if remaining_dirs:
+        warnings.append(
+            f"{format_int(remaining_dirs)} non-baseline folder(s) remain because they still "
+            "contain files (such as ignored logs)."
+        )
     if sweep_failures:
         warnings.append(f"{format_int(len(sweep_failures))} runtime file(s) could not be moved to overwrite.")
     if captured_runtime:
@@ -1506,6 +1518,8 @@ def build_result_summary(
         f"Generated files saved: {format_int(generated_saved)}",
         f"Runtime-replaced overwrite copies: {format_int(len(runtime_replaced))}",
         f"Empty folders removed: {format_int(removed_dirs)}",
+        f"Folders left in place: {format_int(remaining_dirs)}",
+        f"Folder cleanup skipped: {folder_cleanup_skipped or 'no'}",
         f"Skipped noise items: {format_int(ignored)}",
         f"Protected items skipped: {format_int(whitelisted)}",
         f"Elapsed: {format_duration(elapsed_seconds)}",
