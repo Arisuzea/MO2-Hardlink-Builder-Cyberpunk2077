@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
-PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
+PLUGIN = PROJECT / "MO2_Hardlink_Builder"
 sys.path.insert(0, str(PLUGIN))
 
 from model.engines.deploy_engine import DeploymentEngine  # noqa: E402

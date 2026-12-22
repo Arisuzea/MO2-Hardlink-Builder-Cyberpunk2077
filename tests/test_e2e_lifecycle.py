@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
-PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
+PLUGIN = PROJECT / "MO2_Hardlink_Builder"
 for entry in (str(PLUGIN), str(PROJECT)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
