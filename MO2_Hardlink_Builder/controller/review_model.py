@@ -12,9 +12,9 @@ from .review_state import (
     is_blocked,
 )
 
-COLUMNS = ("File", "Domain", "State", "Owner", "Proof", "Action", "Consequence")
-ACTION_COLUMN = 5
-STATE_CHIPS = ("Drift", "New unmanaged", "Blocked", "Modified copy", "Deleted")
+COLUMNS = ("File", "Mod", "Status", "Size", "Action")
+ACTION_COLUMN = 4
+STATE_CHIPS = ("To fix", "New", "Conflicts", "Kept", "Blocked")
 DEFAULT_BULK_SCOPE = "selected"
 EDITABLE_COLUMNS = (ACTION_COLUMN,)
 
@@ -60,17 +60,25 @@ def _backup_value(value):
 def _chips_for(row):
     status = row.get("status")
     chips = set()
-    if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted", "overwrite_conflict"):
-        chips.add("Drift")
+    if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted",
+                  "overwrite_conflict", "unclean"):
+        chips.add("To fix")
     if status == "new_unmanaged":
-        chips.add("New unmanaged")
-    if status in ("pending_mod_collision", "blocked", "protected") or is_blocked(row):
+        chips.add("New")
+    if status in ("overwrite_conflict", "pending_mod_collision", "both_changed"):
+        chips.add("Conflicts")
+    if status == "kept":
+        chips.add("Kept")
+    if status in ("blocked", "protected") or is_blocked(row):
         chips.add("Blocked")
-    if row.get("method") == "copy" and status in ("runtime_modified", "both_changed"):
-        chips.add("Modified copy")
-    if status in ("deleted_runtime", "srcdeleted"):
-        chips.add("Deleted")
     return chips
+
+
+def _plain_status(row):
+    if row.get("blocked") or is_blocked(row):
+        return STATUS_LABELS["blocked"]
+    status = str(row.get("status") or "")
+    return STATUS_LABELS.get(status, status or "Unknown")
 
 
 class ReviewTableData:
@@ -114,8 +122,9 @@ class ReviewTableData:
             })
             if not row.get("proof"):
                 row["proof"] = ui_format.proof_token(row)
-            if not row.get("tooltip"):
-                row["tooltip"] = ui_format.row_tooltip(row, mode=self.mode)
+            if self.mode == "cleanup" and str(row.get("status") or "") == "verify":
+                row["informational"] = True
+            row.pop("tooltip", None)
             normalized.append(row)
         self.rows = normalized
         self.state = ReviewState(self.rows, mode=self.mode)
@@ -150,6 +159,10 @@ class ReviewTableData:
         return self.state.resolutions.get(key)
 
     def option_label(self, row, action):
+        if self.mode == "cleanup":
+            return {"keep": "Keep", "move": "Move to Overwrite", "delete": "Delete"}.get(
+                action, ACTION_LABELS.get(action, str(action))
+            )
         if (self.mode == "restore" and action == "delete"
                 and row.get("domain") == LOGS_EPHEMERAL):
             return "Clean..."
@@ -169,6 +182,18 @@ class ReviewTableData:
         return self.option_label(row, action)
 
     def consequence(self, row):
+        if self.mode == "cleanup":
+            status = row.get("status")
+            action = effective_action(row, self.action(row))
+            if status == "kept":
+                return {"keep": "Stays kept", "move": "Moves to overwrite", "delete": "Will be deleted"}.get(
+                    action, "No action"
+                )
+            if status == "unclean":
+                return {"move": "Moves to overwrite", "keep": "Will be remembered as kept", "delete": "Will be deleted"}.get(
+                    action, "No action"
+                )
+            return "Report only"
         label = self._short_consequence(row)
         if row.get("legacyKeepMapped"):
             return f"{label} (legacy rule)"
@@ -302,6 +327,16 @@ class ReviewTableData:
             return "Restore will refuse: baseline file has no verified backup"
         return "Redeploy will apply the selected action"
 
+    @staticmethod
+    def _size_label(row):
+        from .ui_format import format_bytes
+
+        for key in ("size", "staging_size", "game_size", "stagingSize", "gameSize"):
+            value = row.get(key)
+            if value is not None:
+                return format_bytes(value)
+        return ""
+
     def cell(self, row_index, column):
         row = self.row_for_index(row_index)
         if row is None:
@@ -309,24 +344,28 @@ class ReviewTableData:
         if column == 0:
             return str(row.get("path") or row.get("key") or "")
         if column == 1:
-            return str(row.get("domain") or "")
+            return str(row.get("mod") or row.get("owner") or "Unmanaged")
         if column == 2:
-            return STATUS_LABELS.get(str(row.get("status")), str(row.get("status") or ""))
+            return _plain_status(row)
         if column == 3:
-            return str(row.get("owner") or row.get("mod") or "Unmanaged")
+            return self._size_label(row)
         if column == 4:
-            return str(row.get("proof") or "")
-        if column == 5:
-            return self.action_label(row)
-        if column == 6:
-            return self.consequence(row)
+            return self.action_label(row) if choices_for(row, self.mode) else (
+                "Info" if row.get("informational") or row.get("readOnly") else self.action_label(row)
+            )
         return ""
 
     def tooltip(self, row_index):
         row = self.row_for_index(row_index)
         if row is None:
             return ""
-        return str(row.get("tooltip") or "")
+        path = str(row.get("path") or row.get("key") or "File")
+        status = _plain_status(row)
+        if not choices_for(row, self.mode):
+            if row.get("blockedReason"):
+                return f"{path} is {status.lower()}: {row.get('blockedReason')}."
+            return f"{path} is {status.lower()} and needs no action."
+        return f"{path} is {status.lower()}; {self.consequence(row).lower()}."
 
     def action_choices(self, row_index):
         row = self.row_for_index(row_index)
@@ -341,14 +380,9 @@ class ReviewTableData:
     def set_action_by_key(self, key, action):
         return self.state.click(str(key), action)
 
-    def row_matches(self, row_index, domains=None, states=None, search="", show_logs=False):
+    def row_matches(self, row_index, states=None, search=""):
         row = self.row_for_index(row_index)
         if row is None:
-            return False
-        active_domains = set(domains) if domains is not None else set(DOMAINS)
-        if not show_logs:
-            active_domains.discard(LOGS_EPHEMERAL)
-        if row.get("domain") not in active_domains:
             return False
         if states:
             wanted = set(states)
@@ -358,18 +392,18 @@ class ReviewTableData:
         if needle:
             haystack = " ".join((
                 str(row.get("path") or ""), str(row.get("key") or ""),
-                str(row.get("domain") or ""), str(row.get("owner") or ""),
-                str(row.get("status") or ""), str(row.get("proof") or ""),
+                str(row.get("mod") or row.get("owner") or ""),
+                str(row.get("status") or ""), _plain_status(row),
+                self.action_label(row), self.consequence(row),
             )).casefold()
             if needle not in haystack:
                 return False
         return True
 
-    def filtered_indices(self, domains=None, states=None, search="", show_logs=False,
-                         sort_column=None, descending=False):
+    def filtered_indices(self, states=None, search="", sort_column=None, descending=False):
         indices = [
             index for index in range(len(self.rows))
-            if self.row_matches(index, domains, states, search, show_logs)
+            if self.row_matches(index, states, search)
         ]
         if sort_column is not None:
             indices.sort(key=lambda idx: (self.cell(idx, sort_column).casefold(), idx),
@@ -406,7 +440,7 @@ class ReviewTableData:
         source = [self.row_for_index(idx) for idx in (range(len(self.rows)) if indices is None else indices)]
         rows = [row for row in source if row is not None]
         counts = {
-            "overwrite": 0, "reuse": 0, "keep_deleted": 0,
+            "overwrite": 0, "reuse": 0, "keep_deleted": 0, "keep": 0, "move": 0,
             "move_overwrite": 0, "ignore": 0, "delete": 0, "keep_both": 0,
             "blocked": len(self.state.blocked_keys()),
             "unresolved": len(self.state.unresolved_keys()),
@@ -420,7 +454,11 @@ class ReviewTableData:
             elif action == "reuse":
                 counts["reuse"] += 1
             elif action == "keep":
-                counts["keep_deleted"] += 1
+                counts["keep"] += 1
+                if self.mode != "cleanup":
+                    counts["keep_deleted"] += 1
+            elif action == "move":
+                counts["move"] += 1
             elif action == "move_overwrite":
                 counts["move_overwrite"] += 1
             elif action == "ignore":
@@ -441,6 +479,11 @@ class ReviewTableData:
 
     def footer_text(self, indices=None):
         counts = self.summary_counts(indices)
+        if self.mode == "cleanup":
+            return (
+                f"Plan: {counts['move']} move to overwrite, {counts['keep']} keep, "
+                f"{counts['delete']} delete, {counts['blocked']} blocked."
+            )
         if self.mode == "restore":
             remove = counts["delete"] + int(self.base_counts.get("remove", 0))
             restore_backups = int(self.base_counts.get("restore", 0))
@@ -463,6 +506,10 @@ class ReviewTableData:
     @property
     def apply_enabled(self):
         if not self.state.can_apply:
+            return False
+        if self.mode == "cleanup" and not any(
+            row.get("status") in ("unclean", "kept") for row in self.rows
+        ):
             return False
         counts = self.summary_counts()
         if self.mode == "restore" and int(self.base_counts.get("protected", 0)):

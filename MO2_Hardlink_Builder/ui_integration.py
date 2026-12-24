@@ -37,6 +37,7 @@ from .controller.ui_dialogs import (
     standard_icon,
 )
 from .controller.ui_format import (
+    build_cleanup_preview,
     build_deploy_preview,
     build_dry_run_preview,
     build_reconcile_preview,
@@ -316,6 +317,7 @@ class HardlinkController:
         specs = (
             ("redeploy", "Redeploy Changed Files", self._on_redeploy_clicked),
             ("refresh_baseline", "Refresh Clean Baseline...", self.open_refresh_baseline),
+            ("cleanup_baseline", "Clean-up Baseline...", self.open_cleanup_baseline),
             ("dry_run", "Dry Run Preview", self.open_dry_run_preview),
             ("open_state", "Open State Folder", self.open_state_folder),
             ("open_game", "Open Game Root", self.open_game_root),
@@ -452,7 +454,7 @@ class HardlinkController:
             enabled = not self._busy
             if key == "launch":
                 enabled = enabled and model.launch_enabled
-            if key == "refresh_baseline":
+            if key in ("refresh_baseline", "cleanup_baseline"):
                 enabled = enabled and model.state == "Clean"
             action.setEnabled(enabled)
 
@@ -660,6 +662,57 @@ class HardlinkController:
             BusyProgressTracker("Scanning game folder"),
             on_success=self._on_baseline_refreshed,
             operation="baseline",
+            context=context,
+        )
+
+    def open_cleanup_baseline(self) -> None:
+        if self._busy:
+            return
+        context = self._current_context()
+        if context is None:
+            return
+        if context.state != "Clean":
+            QMessageBox.warning(
+                self.main_window,
+                "Clean-up Baseline",
+                "Clean-up Baseline is available only in Clean state. Restore first.",
+            )
+            return
+        engine = build_engine(self.organizer)
+
+        def scan():
+            return engine.unclean_check()
+
+        def show(check):
+            model = build_cleanup_preview(
+                check, context.profile_name, context.game_root, context.state
+            )
+            dialog = ReviewDialog(
+                model, self.main_window, profile_key=context.profile_name, mode="cleanup"
+            )
+            dialog.exec()
+            if dialog.choice != "confirm" or not model.can_confirm:
+                return
+            actions = dialog.review_state.apply_resolutions() if dialog.review_state else {}
+            if not actions:
+                return
+
+            def run():
+                return build_engine(self.organizer).cleanup(actions)
+
+            self._run_progress(
+                "Cleaning Baseline",
+                run,
+                BusyProgressTracker("Cleaning baseline files"),
+                operation="cleanup",
+                context=context,
+            )
+
+        self._run_progress(
+            "Preparing Clean-up Baseline",
+            scan,
+            BusyProgressTracker("Scanning game folder"),
+            on_success=show,
             context=context,
         )
 
@@ -1021,7 +1074,7 @@ class HardlinkController:
         self._context_at_start = None
         self._busy = False
 
-        if operation in ("deploy", "restore", "reconcile") and context is not None:
+        if operation in ("deploy", "restore", "reconcile", "cleanup") and context is not None:
             if success:
                 if operation == "reconcile" and isinstance(result, dict):
                     self._pending_count = len(result.get("conflicts") or [])
@@ -1033,6 +1086,8 @@ class HardlinkController:
                     self._last_operation = "reconcile"
                 elif operation == "restore":
                     self._last_operation = "restore"
+                elif operation == "cleanup":
+                    self._last_operation = "cleanup"
             state_after = ""
             try:
                 state_after, _, _ = self._read_state(context.state_dir)
@@ -1066,7 +1121,9 @@ class HardlinkController:
                     text = "; ".join([f"{model.title}: {parts}", *model.warnings])
                     self._status_message(text, 9000)
             else:
-                title = "Redeploy" if operation == "reconcile" else operation.title()
+                title = {"reconcile": "Redeploy", "cleanup": "Clean-up Baseline"}.get(
+                    operation, operation.title()
+                )
                 QMessageBox.critical(
                     self.main_window,
                     f"{title} Failed",
@@ -1140,7 +1197,7 @@ class HardlinkController:
             return
         dialog = TextReportDialog(
             "Operation Report",
-            "The most recent Deploy or Restore report.",
+            "The most recent operation report.",
             text,
             self.main_window,
         )

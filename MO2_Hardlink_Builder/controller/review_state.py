@@ -14,12 +14,16 @@ STATUS_LABELS = {
     "ephemeral": "Logs & ephemeral",
     "blocked": "Blocked",
     "protected": "Protected",
+    "unclean": "Unclean",
+    "kept": "Kept",
+    "verify": "Verify game files",
 }
 
 ACTION_LABELS = {
     "overwrite": "Overwrite",
     "reuse": "Reuse Staged File",
     "keep": "Keep Deleted",
+    "move": "Move to Overwrite",
     "move_overwrite": "Move to Overwrite",
     "ignore": "Ignore",
     "delete": "Delete",
@@ -46,6 +50,12 @@ def choices_for(row, mode="redeploy") -> tuple:
     if is_blocked(row):
         return ()
     status = row.get("status")
+    if mode == "cleanup":
+        if status == "kept":
+            return ("keep", "move", "delete")
+        if status == "unclean":
+            return ("move", "keep", "delete")
+        return ()
     if mode == "restore":
         if row.get("informational") or row.get("readOnly") or status == "deleted_runtime":
             return ()
@@ -78,6 +88,12 @@ def default_action(row, mode="redeploy"):
     if is_blocked(row):
         return None
     status = row.get("status")
+    if mode == "cleanup":
+        if status == "kept":
+            return "keep"
+        if status == "unclean":
+            return "move"
+        return None
     if mode == "restore":
         if row.get("informational") or row.get("readOnly") or status == "deleted_runtime":
             return None
@@ -104,16 +120,20 @@ def default_action(row, mode="redeploy"):
 
 
 def initial_default(row, mode="redeploy"):
+    default = default_action(row, mode)
+    if mode == "cleanup":
+        return default
     rule_action = row.get("ruleDefaultAction") if row.get("matchedRule") else None
     if rule_action and rule_action in choices_for(row, mode):
         return rule_action
-    return default_action(row, mode)
+    return default
 
 
 def effective_action(row, clicked):
     if clicked is None:
         return None
-    if row.get("status") == "deleted_runtime":
+    status = row.get("status")
+    if status in ("deleted_runtime", "kept", "unclean", "verify"):
         return clicked
     if clicked == "keep":
         return "overwrite"
@@ -121,7 +141,9 @@ def effective_action(row, clicked):
 
 
 def is_mapped(row, clicked) -> bool:
-    return clicked == "keep" and row.get("status") != "deleted_runtime"
+    return clicked == "keep" and row.get("status") not in (
+        "deleted_runtime", "kept", "unclean", "verify"
+    )
 
 
 class ReviewState:

@@ -148,6 +148,23 @@ class ExternalReviewModel:
 
 
 @dataclass(frozen=True)
+class CleanupRowModel:
+    key: str
+    path: str
+    mod: str
+    status: str
+    size: Optional[int]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class CleanupReviewModel:
+    rows: Tuple[CleanupRowModel, ...]
+    groups: Tuple[ExternalGroupModel, ...] = ()
+    title: str = "Clean-up Baseline"
+
+
+@dataclass(frozen=True)
 class StatusStripState:
     pill_text: str
     pill_tooltip: str
@@ -1302,6 +1319,81 @@ def build_reconcile_preview(
     )
 
 
+def build_cleanup_preview(check: Any, profile_name: str, game_root: Any,
+                          state: str = "Clean") -> PreviewModel:
+    info = check if isinstance(check, dict) else {}
+    unclean = list(info.get("unclean") or ())
+    kept = list(info.get("kept") or ())
+    verify = list(info.get("verify") or ())
+    stale = str(info.get("stale") or "")
+    enabled = bool(info.get("cleanupEnabled"))
+
+    rows: List[CleanupRowModel] = []
+    for status, source, owner in (
+        ("unclean", unclean, "Unmanaged"),
+        ("kept", kept, "Unmanaged"),
+        ("verify", verify, "Game files"),
+    ):
+        for raw in source:
+            key = str(raw.get("key") or raw.get("path") or "").replace("\\", "/").strip("/").casefold()
+            rows.append(CleanupRowModel(
+                key=key, path=str(raw.get("path") or key), mod=owner,
+                status=status, size=raw.get("size"), reason=str(raw.get("reason") or ""),
+            ))
+    priority = {"unclean": 0, "kept": 1, "verify": 2}
+    rows.sort(key=lambda row: (priority.get(row.status, 3), row.key))
+
+    subtitle = (
+        f"{format_int(len(unclean))} unclean file(s), {format_int(len(kept))} kept, "
+        f"{format_int(len(verify))} report-only."
+    )
+    warnings: List[str] = []
+    if stale:
+        warnings.append(f"Baseline stale: {stale}. Refresh Baseline before cleaning.")
+    if state != "Clean":
+        warnings.append(f"Clean-up needs state Clean; current state is {state}.")
+    if verify:
+        warnings.append(
+            f"{format_int(len(verify))} vanilla file(s) changed or missing. "
+            "These rows are report-only; verify the game files in Steam."
+        )
+    can_confirm = enabled and not stale and state == "Clean" and bool(unclean or kept)
+    details = [
+        "Clean-up Baseline Details",
+        f"Profile: {profile_name or '(none)'}",
+        f"Game root: {game_root}",
+        f"State: {state}",
+        f"Unclean files: {format_int(len(unclean))}",
+        f"Kept files: {format_int(len(kept))}",
+        f"Verify game files: {format_int(len(verify))}",
+        "Default actions: kept files stay kept; unclean files move to Overwrite.",
+        "Delete is never a default; it must be selected per file or confirmed as a bulk action.",
+    ]
+    for label, source in (("Unclean", unclean), ("Kept", kept), ("Verify", verify)):
+        if source:
+            details.extend(["", f"{label} ({format_int(len(source))}):"])
+            details.extend(f"  {item.get('path') or item.get('key')}" for item in source)
+    return PreviewModel(
+        title="Clean-up Baseline",
+        subtitle=subtitle,
+        rows=(
+            ("State", state),
+            ("Profile", profile_name or "(none)"),
+            ("Overwrite", str(Path(str(game_root)) / "overwrite")),
+            ("Unclean", format_int(len(unclean))),
+            ("Kept", format_int(len(kept))),
+            ("Verify game files", format_int(len(verify))),
+        ),
+        warnings=tuple(warnings),
+        details="\n".join(details),
+        confirm_label="Clean Up" if can_confirm else None,
+        can_confirm=can_confirm,
+        mode="cleanup",
+        review=CleanupReviewModel(rows=tuple(rows)),
+        badges=(),
+    )
+
+
 def _conflict_paths(lines: List[str], title: str, values: Iterable[Any]) -> None:
     items = [str(value) for value in values]
     if items:
@@ -1392,6 +1484,52 @@ def build_result_summary(
         return ResultModel(
             title="Redeploy Complete",
             subtitle="Only the files that differed from the deployed manifest were updated.",
+            rows=rows,
+            warnings=tuple(warnings),
+            details="\n".join(lines),
+        )
+    if operation == "cleanup":
+        moved_value = payload.get("moved", 0) or 0
+        moved = moved_value if isinstance(moved_value, int) else len(moved_value)
+        replaced = len(payload.get("replaced") or ())
+        identical = len(payload.get("identicalRemoved") or ())
+        deleted = len(payload.get("deleted") or ())
+        kept = len(payload.get("kept") or ())
+        blocked = len(payload.get("blocked") or ())
+        failures = list(payload.get("failures") or ())
+        rows = (
+            ("Operation", "Clean-up Baseline"),
+            ("Result", state_after or "Clean"),
+            ("Profile", str(profile_name)),
+            ("Game root", str(game_root)),
+            ("Moved to Overwrite", format_int(moved)),
+            ("Replaced in Overwrite", format_int(replaced)),
+            ("Identical copies removed", format_int(identical)),
+            ("Deleted to cleanup report", format_int(deleted)),
+            ("Kept", format_int(kept)),
+            ("Blocked", format_int(blocked)),
+            ("Failures", format_int(len(failures))),
+            ("Baseline entries removed", format_int(payload.get("baselineRemoved", 0) or 0)),
+            ("Empty folders pruned", format_int(payload.get("prunedDirs", 0) or 0)),
+            ("Elapsed", format_duration(elapsed_seconds)),
+        )
+        warnings = []
+        if failures:
+            warnings.append(f"{format_int(len(failures))} file(s) failed cleanup and were left in place.")
+        if blocked:
+            warnings.append(f"{format_int(blocked)} file(s) were blocked by the engine and left in place.")
+        lines = ["Clean-up Baseline Details"]
+        lines.extend(f"{label}: {value}" for label, value in rows)
+        if payload.get("reportDir"):
+            lines.append(f"Report folder: {payload.get('reportDir')}")
+        _conflict_paths(lines, "Failures", [
+            f"{item.get('key')}: {item.get('error')}" if isinstance(item, dict) else str(item)
+            for item in failures
+        ])
+        _conflict_paths(lines, "Blocked", payload.get("blocked") or ())
+        return ResultModel(
+            title="Clean-up Baseline Complete",
+            subtitle="Unclean files moved to Overwrite or the cleanup report; kept files stay in place.",
             rows=rows,
             warnings=tuple(warnings),
             details="\n".join(lines),

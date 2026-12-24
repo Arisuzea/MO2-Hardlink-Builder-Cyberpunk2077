@@ -91,6 +91,17 @@ _ITEM_IS_EDITABLE = getattr(_ITEM_FLAG, "ItemIsEditable")
 _BACKGROUND_ROLE = getattr(getattr(Qt, "ItemDataRole", Qt), "BackgroundRole")
 _HEADER_RESIZE = getattr(QHeaderView, "ResizeMode", QHeaderView)
 _HEADER_INTERACTIVE = getattr(_HEADER_RESIZE, "Interactive")
+_HEADER_STRETCH = getattr(_HEADER_RESIZE, "Stretch", _HEADER_INTERACTIVE)
+
+
+def _confirm(parent, title, text) -> bool:
+    try:
+        yes = QMessageBox.StandardButton.Yes
+        buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+    except AttributeError:
+        yes = QMessageBox.Yes
+        buttons = QMessageBox.Yes | QMessageBox.No
+    return QMessageBox.question(parent, title, text, buttons) == yes
 
 
 class ReviewTableModel(QAbstractTableModel):
@@ -135,18 +146,14 @@ class ReviewTableModel(QAbstractTableModel):
                 status = str(r.get("status") or "")
                 if r.get("blocked") or status in ("pending_mod_collision", "blocked", "protected"):
                     name = "SP_MessageBoxCritical"
+                elif status in ("unclean", "overwrite_conflict", "runtime_modified", "both_changed", "refchange"):
+                    name = "SP_MessageBoxWarning"
                 elif status == "new_unmanaged":
                     name = "SP_FileIcon"
-                elif status == "deleted_runtime":
-                    name = "SP_TrashIcon"
-                elif status == "ephemeral":
+                elif status == "kept":
+                    name = "SP_DialogApplyButton"
+                elif status in ("deleted_runtime", "srcdeleted", "ephemeral", "verify"):
                     name = "SP_DialogDiscardButton"
-                elif status == "srcdeleted":
-                    name = "SP_DialogDiscardButton"
-                elif status == "refchange":
-                    name = "SP_MessageBoxWarning"
-                elif status in ("runtime_modified", "both_changed"):
-                    name = "SP_MessageBoxWarning"
                 else:
                     name = "SP_DialogOkButton"
                 return standard_icon(parent, name)
@@ -177,25 +184,19 @@ class ReviewTableModel(QAbstractTableModel):
 class ReviewFilterProxy(QSortFilterProxyModel):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.domains = set(DOMAINS) - {LOGS_EPHEMERAL}
         self.states = set()
         self.search_text = ""
-        self.show_logs = False
         self.setDynamicSortFilter(True)
 
-    def configure(self, domains=None, states=None, search="", show_logs=False):
-        self.domains = set(domains) if domains is not None else set(DOMAINS)
+    def configure(self, states=None, search=""):
         self.states = set(states or ())
         self.search_text = str(search or "")
-        self.show_logs = bool(show_logs)
         self.invalidateFilter()
 
     def filterAcceptsRow(self, source_row, source_parent):
         model = self.sourceModel()
         if isinstance(model, ReviewTableModel):
-            return model.data_obj.row_matches(
-                source_row, self.domains, self.states, self.search_text, self.show_logs
-            )
+            return model.data_obj.row_matches(source_row, self.states, self.search_text)
         return True
 
     def lessThan(self, left, right):
@@ -271,8 +272,33 @@ class ReviewActionDelegate(QStyledItemDelegate):
             model.setData(index, action, EDIT_ROLE)
 
 
+class DiffDialog(QDialog):
+    def __init__(self, row, parent=None):
+        super().__init__(parent)
+        path = str(row.get("path") or row.get("key") or "File")
+        status = STATUS_LABELS.get(str(row.get("status") or ""), str(row.get("status") or ""))
+        self.setWindowTitle(f"Diff - {path}")
+        self.resize(820, 560)
+        layout = QVBoxLayout(self)
+        meta = QLabel(f"{path}  |  {status}")
+        meta.setWordWrap(True)
+        layout.addWidget(meta)
+        self.text_edit = QPlainTextEdit(self)
+        self.text_edit.setReadOnly(True)
+        diff = str(row.get("diff") or "")
+        note = str(row.get("diffNote") or "")
+        self.text_edit.setPlainText(diff if diff.strip() else (note or "No text diff is available for this file."))
+        layout.addWidget(self.text_edit, 1)
+        row_layout = QHBoxLayout()
+        row_layout.addStretch(1)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.reject)
+        row_layout.addWidget(close_button)
+        layout.addLayout(row_layout)
+
+
 class ReviewDialog(QDialog):
-    """CP2077-only native Review UI: flat table, delegate action editor, inline diff."""
+    # Shared large table window for Redeploy, Restore, and Clean-up Baseline.
 
     def __init__(self, model: PreviewModel, parent=None, profile_key="", rows=None, mode=None):
         super().__init__(parent)
@@ -280,144 +306,104 @@ class ReviewDialog(QDialog):
         self.mode = str(mode or getattr(model, "mode", None) or "redeploy")
         self.choice = None
         self._profile_key = str(profile_key or "")
+        self._chip_guard = False
         raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
         base_counts = dict(getattr(model, "restore_counts", ()) or ())
         self.data = ReviewTableData(raw_rows, mode=self.mode, base_counts=base_counts)
         self.review_state = self.data.state
-        self.setWindowTitle("External Changes Review")
-        if self.mode == "restore":
-            self.setWindowTitle("Restore Review")
-        self.resize(1040, 660)
+
+        self.setWindowTitle(str(getattr(model, "title", "") or "Review"))
+        self.resize(1180, 720)
         layout = QVBoxLayout(self)
 
-        default_heading = (
-            "Review restore exceptions before returning the game root to Clean."
-            if self.mode == "restore"
-            else "Review runtime drift and new unmanaged files before applying."
-        )
-        heading = QLabel(str(model.subtitle or default_heading))
-        heading.setWordWrap(True)
-        layout.addWidget(heading)
-        notices = [str(item) for item in (getattr(model, "warnings", ()) or ()) if str(item).strip()]
-        if notices:
-            notice_label = QLabel("\n".join(notices))
-            notice_label.setWordWrap(True)
-            notice_label.setProperty("restoreNotice", True)
-            layout.addWidget(notice_label)
+        self.title_label = QLabel(str(getattr(model, "title", "") or "Review"))
+        self.title_label.setProperty("role", "title")
+        font = self.title_label.font()
+        font.setBold(True)
+        if font.pointSize() > 0:
+            font.setPointSize(font.pointSize() + 4)
+        self.title_label.setFont(font)
+        layout.addWidget(self.title_label)
 
-        badge_row = QHBoxLayout()
-        badges = list(getattr(model, "badges", ()) or ()) or list(build_domain_badges(raw_rows))
-        self.badge_labels = {}
-        for badge in badges:
-            label = QLabel(badge.text)
-            label.setToolTip(badge.tooltip)
-            badge_row.addWidget(label)
-            self.badge_labels[badge.domain] = label
-        badge_row.addStretch(1)
-        layout.addLayout(badge_row)
+        self.subtitle_label = QLabel(str(getattr(model, "subtitle", "") or ""))
+        self.subtitle_label.setProperty("role", "status")
+        self.subtitle_label.setWordWrap(True)
+        layout.addWidget(self.subtitle_label)
 
-        chip_row = QHBoxLayout()
-        self.domain_chips = {}
-        for domain in DOMAINS:
-            chip = QToolButton()
-            chip.setText(chip_label(domain))
+        warnings = tuple(getattr(model, "warnings", ()) or ())
+        self.warnings_label = QLabel("\n".join(str(item) for item in warnings))
+        self.warnings_label.setWordWrap(True)
+        self.warnings_label.setVisible(bool(warnings))
+        layout.addWidget(self.warnings_label)
+
+        filters = QHBoxLayout()
+        self.all_chip = QToolButton(self)
+        self.all_chip.setText("All")
+        self.all_chip.setCheckable(True)
+        self.all_chip.setChecked(True)
+        self.all_chip.setProperty("chip", True)
+        self.all_chip.clicked.connect(lambda checked=False: self._chip_clicked("All", bool(checked)))
+        filters.addWidget(self.all_chip)
+        self.chips = {}
+        for name in STATE_CHIPS:
+            chip = QToolButton(self)
+            chip.setText(str(name))
             chip.setCheckable(True)
-            chip.setChecked(domain != LOGS_EPHEMERAL)
-            chip.setToolTip(f"Filter {domain} rows")
-            chip.toggled.connect(lambda checked, c=chip: self._style_chip(c, checked))
-            chip.toggled.connect(self._update_filter)
-            self._style_chip(chip, chip.isChecked())
-            chip_row.addWidget(chip)
-            self.domain_chips[domain] = chip
-        self.state_chips = {}
-        for state_name in STATE_CHIPS:
-            chip = QToolButton()
-            chip.setText(chip_label(state_name))
-            chip.setCheckable(True)
-            chip.setToolTip(f"Filter {state_name} rows")
-            chip.toggled.connect(lambda checked, c=chip: self._style_chip(c, checked))
-            chip.toggled.connect(self._update_filter)
-            self._style_chip(chip, False)
-            chip_row.addWidget(chip)
-            self.state_chips[state_name] = chip
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Search path, mod, domain, state")
+            chip.setProperty("chip", True)
+            chip.clicked.connect(lambda checked=False, n=name: self._chip_clicked(n, bool(checked)))
+            filters.addWidget(chip)
+            self.chips[name] = chip
+        filters.addStretch(1)
+        self.search_edit = QLineEdit(self)
+        self.search_edit.setPlaceholderText("Search file, mod, status, action")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(240)
         self.search_edit.textChanged.connect(self._update_filter)
-        chip_row.addWidget(self.search_edit, 1)
-        layout.addLayout(chip_row)
+        filters.addWidget(self.search_edit)
+        layout.addLayout(filters)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal if hasattr(Qt, "Orientation") else Qt.Horizontal, self)
-        self.splitter = splitter
-        self.table = QTableView(splitter)
+        self.qt_model = ReviewTableModel(self.data, self)
+        self.proxy = ReviewFilterProxy(self)
+        self.proxy.setSourceModel(self.qt_model)
+        self.table = QTableView(self)
+        self.table.setModel(self.proxy)
         self.table.setSelectionBehavior(SELECT_ROWS)
         self.table.setSelectionMode(EXTENDED_SELECTION)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSortingEnabled(True)
         self.table.setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)
-        self.table.setTextElideMode(ELIDE_MIDDLE)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setSortingEnabled(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setItemDelegateForColumn(
-            ACTION_COLUMN, ReviewActionDelegate(self.data, self.table)
-        )
-        self.table.horizontalHeader().setSectionResizeMode(_HEADER_INTERACTIVE)
-        self.proxy = ReviewFilterProxy(self)
-        self.qt_model = ReviewTableModel(self.data, self)
-        self.proxy.setSourceModel(self.qt_model)
-        self.table.setModel(self.proxy)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self._configure_columns()
-        self.table.selectionModel().currentRowChanged.connect(self._update_details)
-        self.table.selectionModel().selectionChanged.connect(self._refresh_footer)
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(_HEADER_INTERACTIVE)
+        if len(COLUMNS):
+            header.setSectionResizeMode(0, _HEADER_STRETCH)
+        for column, width_value in ((1, 165), (2, 140), (3, 90), (4, 180)):
+            header.resizeSection(column, width_value)
+        self.table.setItemDelegateForColumn(ACTION_COLUMN, ReviewActionDelegate(self.data, self))
+        self.table.doubleClicked.connect(self._on_double_click)
+        self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        layout.addWidget(self.table, 1)
 
-        detail_pane = QWidget(splitter)
-        detail_layout = QVBoxLayout(detail_pane)
-        self.detail_labels = {}
-        form = QFormLayout()
-        form.setLabelAlignment(ALIGN_RIGHT)
-        for key in (
-            "Path", "Domain", "State", "Owner", "Baseline", "Backup",
-            "Method", "st_ino", "st_dev", "Deploy nlink", "Live nlink", "Hardlink rule", "Rule",
-            "Source", "Overwrite target", "Incoming file", "Blocked reason", "Planned effect",
-        ):
-            value = QLabel("-")
-            value.setWordWrap(True)
-            value.setTextInteractionFlags(TEXT_SELECTABLE_BY_MOUSE)
-            form.addRow(QLabel(key), value)
-            self.detail_labels[key] = value
-        detail_layout.addLayout(form)
-        self.diff_view = QPlainTextEdit()
-        self.diff_view.setReadOnly(True)
-        self.diff_view.setPlaceholderText("Unified text diff for readable configs and scripts.")
-        detail_layout.addWidget(self.diff_view, 1)
-        splitter.addWidget(self.table)
-        splitter.addWidget(detail_pane)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        layout.addWidget(splitter, 1)
-        self._settings = QSettings("MO2_Hardlink_Builder", "ReviewDialog")
-        settings_key = f"splitter/{self._profile_key}" if self._profile_key else "splitter"
-        self._settings_key = settings_key
-        saved = self._settings.value(settings_key)
-        if saved is not None:
-            try:
-                self.splitter.restoreState(saved)
-            except Exception:
-                pass
+        self.matches_label = QLabel("")
+        self.matches_label.setProperty("role", "status")
+        layout.addWidget(self.matches_label)
+
+        self.empty_label = QLabel("")
+        self.empty_label.setWordWrap(True)
+        layout.addWidget(self.empty_label)
 
         bulk = QHBoxLayout()
-        bulk.addWidget(QLabel("Scope:"))
-        self.scope_combo = QComboBox()
-        for label, value in (
-            ("Selected rows", "selected"),
-            ("Visible filtered rows", "visible"),
-            ("All rows", "all"),
-        ):
-            self.scope_combo.addItem(label, value)
-        self.scope_combo.setCurrentIndex(max(0, self.scope_combo.findData(DEFAULT_BULK_SCOPE)))
-        bulk.addWidget(self.scope_combo)
         self.bulk_buttons = {}
-        if self.mode == "restore":
+        if self.mode == "cleanup":
+            bulk_specs = (
+                ("Keep", "keep", False),
+                ("Move to Overwrite", "move", False),
+                ("Delete...", "delete", True),
+            )
+        elif self.mode == "restore":
             bulk_specs = (
                 ("Move to Overwrite", "move_overwrite", False),
                 ("Ignore", "ignore", False),
@@ -435,72 +421,216 @@ class ReviewDialog(QDialog):
                 ("Clean...", "delete_logs", True),
             )
         for label, action, confirm in bulk_specs:
-            button = QPushButton(label)
+            button = QPushButton(label, self)
             button.clicked.connect(
                 lambda checked=False, a=action, c=confirm: self._bulk(a, c)
             )
+            button.setEnabled(False)
             bulk.addWidget(button)
             self.bulk_buttons[action] = button
         bulk.addStretch(1)
         layout.addLayout(bulk)
 
+        footer_row = QHBoxLayout()
         self.footer_label = QLabel(self.data.footer_text())
         self.footer_label.setWordWrap(True)
-        layout.addWidget(self.footer_label)
-
-        self._matches_label = QLabel("")
-        layout.addWidget(self._matches_label)
-        self.empty_label = QLabel(
-            "No exceptions or conflicts found. Ready to restore game root to Clean."
-            if self.mode == "restore"
-            else "No external changes found."
-        )
-        self.empty_label.setWordWrap(True)
-        self.empty_label.setVisible(len(raw_rows) == 0)
-        layout.addWidget(self.empty_label)
-
-        button_row = QHBoxLayout()
-        button_row.addStretch(1)
-        self.cancel_button = QPushButton("Cancel")
+        footer_row.addWidget(self.footer_label, 1)
+        self.cancel_button = QPushButton("Cancel", self)
         self.cancel_button.clicked.connect(self.reject)
-        button_row.addWidget(self.cancel_button)
-        self.preview_button = QPushButton("Preview Changes")
-        self.preview_button.clicked.connect(self._refresh_all)
-        button_row.addWidget(self.preview_button)
-        self.apply_button = QPushButton(str(model.confirm_label or ("Restore" if self.mode == "restore" else "Apply")))
+        footer_row.addWidget(self.cancel_button)
+        fallback_label = "Restore" if self.mode == "restore" else ("Clean Up" if self.mode == "cleanup" else "Apply")
+        self.apply_button = QPushButton(str(model.confirm_label or fallback_label), self)
         self.apply_button.clicked.connect(self._apply)
-        button_row.addWidget(self.apply_button)
-        layout.addLayout(button_row)
+        footer_row.addWidget(self.apply_button)
+        layout.addLayout(footer_row)
 
+        self._settings = QSettings("MO2_Hardlink_Builder", "ReviewDialog")
+        suffix = self._profile_key or "default"
+        try:
+            saved_geometry = self._settings.value(f"geometry/{suffix}")
+            if saved_geometry is not None:
+                self.restoreGeometry(saved_geometry)
+            saved_header = self._settings.value(f"header/{suffix}")
+            if saved_header is not None:
+                header.restoreState(saved_header)
+        except Exception:
+            pass
+
+        self._apply_palette_style()
         self._update_filter()
         self._refresh_footer()
-        self._select_first_row()
 
-    def _style_chip(self, chip, checked):
-        chip.setToolButtonStyle(TOOL_BUTTON_TEXT_BESIDE_ICON)
-        chip.setIcon(standard_icon(chip, "SP_DialogApplyButton") if checked else QIcon())
+    def _apply_palette_style(self):
+        palette = self.palette()
 
-    def _configure_columns(self):
-        header = self.table.horizontalHeader()
-        metrics = self.table.fontMetrics()
+        def color(role):
+            try:
+                value = getattr(palette, role)()
+                return value.color().name()
+            except Exception:
+                return palette.windowText().color().name()
 
-        def measure(text):
-            text = str(text or "")
-            advance = getattr(metrics, "horizontalAdvance", None)
-            return advance(text) if advance is not None else metrics.width(text)
+        text = color("windowText")
+        base = color("base")
+        alternate = color("alternateBase")
+        button = color("button")
+        mid = color("mid")
+        highlight = color("highlight")
+        highlighted_text = color("highlightedText")
+        self.setStyleSheet(
+            "QLabel[role=\"title\"] { color: %s; }"
+            "QLabel[role=\"status\"] { color: %s; }"
+            "QTableView { background: %s; alternate-background-color: %s; color: %s; border: 1px solid %s;"
+            " selection-background-color: %s; selection-color: %s; }"
+            "QLineEdit { background: %s; color: %s; border: 1px solid %s; border-radius: 4px; padding: 4px 8px; }"
+            "QPushButton { background: %s; color: %s; border: 1px solid %s; border-radius: 4px; padding: 5px 10px; }"
+            "QToolButton[chip=\"true\"] { color: %s; border: 1px solid %s; border-radius: 11px; padding: 3px 10px; }"
+            "QToolButton[chip=\"true\"]:checked { background: %s; color: %s; border: 1px solid %s; }"
+            % (
+                text, mid,
+                base, alternate, text, mid, highlight, highlighted_text,
+                base, text, mid,
+                button, text, mid,
+                text, mid,
+                highlight, highlighted_text, highlight,
+            )
+        )
 
-        def width(samples, minimum):
-            return max([minimum] + [measure(sample) + 34 for sample in samples])
+    def _chip_clicked(self, name, checked):
+        if self._chip_guard:
+            return
+        self._chip_guard = True
+        try:
+            if name == "All":
+                if checked:
+                    for chip in self.chips.values():
+                        chip.setChecked(False)
+                elif not any(chip.isChecked() for chip in self.chips.values()):
+                    self.all_chip.setChecked(True)
+            else:
+                self.all_chip.setChecked(False)
+                if not any(chip.isChecked() for chip in self.chips.values()):
+                    self.all_chip.setChecked(True)
+        finally:
+            self._chip_guard = False
+        self._update_filter()
 
-        rows = self.data.rows
-        self.table.setColumnWidth(0, 430)
-        self.table.setColumnWidth(1, width(DOMAINS, 190))
-        self.table.setColumnWidth(2, width(list(STATUS_LABELS.values()), 150))
-        self.table.setColumnWidth(3, width([str(row.get("owner") or row.get("mod") or "") for row in rows], 130))
-        self.table.setColumnWidth(4, width([str(row.get("proof") or "") for row in rows], 120))
-        self.table.setColumnWidth(5, width(list(ACTION_LABELS.values()) + ["Blocked"], 165))
-        self.table.setColumnWidth(6, 210)
-        header.setStretchLastSection(True)
+    def _update_filter(self, *_args):
+        states = {name for name, chip in self.chips.items() if chip.isChecked()}
+        self.proxy.configure(states=states, search=self.search_edit.text())
+        visible = self.proxy.rowCount()
+        total = self.data.row_count()
+        self.matches_label.setText(f"{visible} of {total} row(s)")
+        if total == 0:
+            message = {
+                "restore": "No exceptions or conflicts found. Ready to restore game root to Clean.",
+                "cleanup": "No unclean or kept files found. Nothing to clean.",
+            }.get(self.mode, "No external changes found.")
+        elif visible == 0:
+            message = "No rows match the current filter."
+        else:
+            message = ""
+        self.empty_label.setText(message)
+        self.empty_label.setVisible(bool(message))
+
+    def _selected_source_rows(self):
+        rows = []
+        selection = self.table.selectionModel()
+        if selection is None:
+            return rows
+        for index in selection.selectedRows():
+            rows.append(self.proxy.mapToSource(index).row())
+        return sorted(set(rows))
+
+    def _on_selection_changed(self, *_args):
+        self._update_bulk_buttons()
+
+    def _update_bulk_buttons(self):
+        selected = [self.data.row_for_index(idx) for idx in self._selected_source_rows()]
+        selected = [row for row in selected if row is not None]
+        for action, button in self.bulk_buttons.items():
+            if action == "delete_logs":
+                supported = any(
+                    row.get("domain") == LOGS_EPHEMERAL and "delete" in choices_for(row, self.mode)
+                    for row in selected
+                )
+            else:
+                supported = any(action in choices_for(row, self.mode) for row in selected)
+            button.setEnabled(bool(selected) and supported)
+
+    def _bulk(self, action, confirm=False):
+        rows = self._selected_source_rows()
+        if action == "delete_logs":
+            rows = [
+                idx for idx in rows
+                if (self.data.row_for_index(idx) or {}).get("domain") == LOGS_EPHEMERAL
+                and "delete" in choices_for(self.data.row_for_index(idx), self.mode)
+            ]
+            action = "delete"
+        else:
+            rows = [
+                idx for idx in rows
+                if action in choices_for(self.data.row_for_index(idx), self.mode)
+            ]
+        if not rows:
+            return
+        if confirm:
+            if self.mode == "cleanup":
+                text = f"Delete {len(rows)} selected file(s)? They will be moved into the cleanup report."
+            elif action == "delete" and self.mode == "restore" and any(
+                (self.data.row_for_index(idx) or {}).get("domain") == LOGS_EPHEMERAL for idx in rows
+            ):
+                text = f"Clean {len(rows)} selected log or ephemeral row(s)?"
+            else:
+                text = f"Apply Delete to {len(rows)} selected row(s)?"
+            if not _confirm(self, "Confirm Delete", text):
+                return
+        self.data.apply_bulk(rows, action)
+        self.qt_model.refresh()
+        self._refresh_footer()
+        self._update_bulk_buttons()
+
+    def _on_double_click(self, index):
+        if not index.isValid() or index.column() == ACTION_COLUMN:
+            return
+        source_row = self.proxy.mapToSource(index).row()
+        row = self.data.row_for_index(source_row)
+        if row is not None:
+            DiffDialog(row, self).exec()
+
+    def _refresh_footer(self, *_args):
+        self.footer_label.setText(self.data.footer_text())
+        can_confirm = bool(getattr(self.model, "can_confirm", True))
+        self.apply_button.setEnabled(bool(self.data.apply_enabled) and can_confirm)
+        self._update_filter()
+        self._update_bulk_buttons()
+
+    def _apply(self):
+        if not self.data.apply_enabled or not bool(getattr(self.model, "can_confirm", True)):
+            return
+        if self.mode == "cleanup":
+            counts = self.data.summary_counts()
+            if counts["delete"]:
+                text = (
+                    f"Confirm Clean-up: {counts['move']} move to Overwrite, "
+                    f"{counts['keep']} keep, {counts['delete']} delete."
+                )
+                if not _confirm(self, "Confirm Clean-up", text):
+                    return
+        self.choice = "confirm"
+        self.accept()
+
+    def done(self, result):
+        try:
+            if self._settings is not None:
+                suffix = self._profile_key or "default"
+                self._settings.setValue(f"geometry/{suffix}", self.saveGeometry())
+                self._settings.setValue(
+                    f"header/{suffix}", self.table.horizontalHeader().saveState()
+                )
+        except Exception:
+            pass
+        super().done(result)
 
     @staticmethod
     def _rows_from_model(model):
@@ -541,142 +671,6 @@ class ReviewDialog(QDialog):
             })
             raw_rows.append(item)
         return raw_rows
-
-    def _update_filter(self, *_args):
-        domains = {d for d, chip in self.domain_chips.items() if chip.isChecked()}
-        states = {s for s, chip in self.state_chips.items() if chip.isChecked()}
-        show_logs = LOGS_EPHEMERAL in domains
-        self.proxy.configure(domains, states, self.search_edit.text(), show_logs)
-        visible = self.proxy.rowCount()
-        self._matches_label.setText(f"{visible} matching row(s)")
-
-    def _selected_source_rows(self):
-        rows = []
-        sel = self.table.selectionModel()
-        if sel is None:
-            return rows
-        for index in sel.selectedRows():
-            rows.append(self.proxy.mapToSource(index).row())
-        return sorted(set(rows))
-
-    def _visible_source_rows(self):
-        rows = []
-        for proxy_row in range(self.proxy.rowCount()):
-            rows.append(self.proxy.mapToSource(self.proxy.index(proxy_row, 0)).row())
-        return rows
-
-    def _scope_rows(self):
-        scope = self.scope_combo.currentData() or DEFAULT_BULK_SCOPE
-        return self.data.scope_indices(
-            scope, selected=self._selected_source_rows(), visible=self._visible_source_rows()
-        )
-
-    def _bulk(self, action, confirm=False):
-        if action == "delete_logs":
-            rows = [
-                idx for idx in self._scope_rows()
-                if self.data.row_for_index(idx).get("domain") == LOGS_EPHEMERAL
-            ]
-            action = "delete"
-        else:
-            rows = self._scope_rows()
-        if not rows:
-            return
-        if confirm:
-            try:
-                yes = QMessageBox.StandardButton.Yes
-                buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            except AttributeError:
-                yes = QMessageBox.Yes
-                buttons = QMessageBox.Yes | QMessageBox.No
-            label = "Clean..." if action == "delete" and self.mode == "restore" and any(
-                self.data.row_for_index(idx).get("domain") == LOGS_EPHEMERAL for idx in rows
-            ) else ACTION_LABELS.get(action, action)
-            if QMessageBox.question(
-                self, "Confirm destructive action",
-                f"Apply {label} to {len(rows)} row(s)?",
-                buttons,
-            ) != yes:
-                return
-        self.data.apply_bulk(rows, action)
-        self.qt_model.refresh()
-        self._refresh_footer()
-        self._update_details()
-
-    def _update_details(self, *_args):
-        index = self.table.currentIndex()
-        if not index.isValid():
-            return
-        source_row = self.proxy.mapToSource(index).row()
-        row = self.data.row_for_index(source_row)
-        if row is None:
-            return
-        overview = overview_fields(row)
-        info = {
-            "Path": row.get("path") or row.get("key") or "-",
-            "Domain": row.get("domain") or "-",
-            "State": STATUS_LABELS.get(str(row.get("status")), str(row.get("status") or "-")),
-            "Owner": row.get("owner") or row.get("mod") or "Unmanaged",
-            "Baseline": overview["Baseline"],
-            "Backup": overview["Backup"],
-            "Method": row.get("method") or "hardlink",
-            "st_ino": str(row.get("st_ino", row.get("inode", "unknown"))),
-            "st_dev": str(row.get("st_dev", row.get("dev", "unknown"))),
-            "Deploy nlink": overview["Deploy nlink"],
-            "Live nlink": overview["Live nlink"],
-            "Hardlink rule": (
-                "Restore does not relink captured files after capture."
-                if self.mode == "restore"
-                else (
-                    "In-place edits reflect directly in staging and are not flagged as drift."
-                    if str(row.get("method") or "hardlink") != "copy"
-                    else "Copy mode; independent target."
-                )
-            ),
-            "Rule": row.get("mutableRule") or row.get("mutable_rule") or "none",
-            "Source": row.get("stagingPath") or row.get("source") or "unknown",
-            "Overwrite target": row.get("overwritePath") or row.get("overwrite_path") or "-",
-            "Incoming file": row.get("incomingPath") or row.get("incoming_path") or "-",
-            "Blocked reason": row.get("blockedReason") or row.get("blocked_reason") or "-",
-            "Planned effect": self.data.consequence_detail(row),
-        }
-        for key, label in self.detail_labels.items():
-            label.setText(str(info.get(key, "-")))
-            label.setToolTip(str(row.get("tooltip") or ""))
-        diff = str(row.get("diff") or "")
-        note = str(row.get("diffNote") or "")
-        self.diff_view.setPlainText(diff if diff else note)
-
-    def _select_first_row(self):
-        if self.proxy.rowCount() > 0:
-            self.table.selectRow(0)
-            self._update_details()
-
-    def _refresh_footer(self, *_args):
-        self.footer_label.setText(self.data.footer_text())
-        self.apply_button.setEnabled(bool(self.data.apply_enabled))
-        self._update_filter()
-
-    def _refresh_all(self):
-        self.qt_model.beginResetModel()
-        self.qt_model.endResetModel()
-        self._update_filter()
-        self._refresh_footer()
-        self._select_first_row()
-
-    def _apply(self):
-        if not self.data.apply_enabled:
-            return
-        self.choice = "confirm"
-        self.accept()
-
-    def done(self, result):
-        try:
-            if self._settings is not None:
-                self._settings.setValue(self._settings_key, self.splitter.saveState())
-        except Exception:
-            pass
-        super().done(result)
 
 
 class FormattedDialog(QDialog):
@@ -797,102 +791,3 @@ class PreviewDialog(FormattedDialog):
 class TextReportDialog(QDialog):
     def __init__(self, title: str, subtitle: str, text: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(str(title))
-        self.resize(680, 500)
-        layout = QVBoxLayout(self)
-        if subtitle:
-            heading = QLabel(str(subtitle))
-            heading.setWordWrap(True)
-            layout.addWidget(heading)
-        self.text_view = QPlainTextEdit()
-        self.text_view.setReadOnly(True)
-        self.text_view.setPlainText(str(text))
-        layout.addWidget(self.text_view, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        close_button = QPushButton("Close")
-        close_button.setDefault(True)
-        close_button.clicked.connect(self.accept)
-        row.addWidget(close_button)
-        layout.addLayout(row)
-
-
-class ExternalRulesDialog(QDialog):
-    def __init__(self, rules_path: Path, parent=None):
-        super().__init__(parent)
-        self.rules_path = Path(rules_path)
-        self.setWindowTitle("External Changes Rules")
-        self.resize(640, 420)
-        layout = QVBoxLayout(self)
-        help_label = QLabel(
-            "Optional sticky rules, one per line:\n"
-            "status|action|pattern|label\n"
-            "status: runtime_modified, refchange, both_changed, deleted_runtime, srcdeleted\n"
-            "action: overwrite, reuse, keep, move_overwrite, delete\n"
-            "Empty by default. Matched rows stay badged and 1-click overridable."
-        )
-        help_label.setWordWrap(True)
-        layout.addWidget(help_label)
-        self.rules_edit = QPlainTextEdit()
-        self.rules_edit.setPlainText(format_rule_lines(load_rules(self.rules_path)))
-        layout.addWidget(self.rules_edit, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        cancel_button = QPushButton("Cancel")
-        cancel_button.clicked.connect(self.reject)
-        row.addWidget(cancel_button)
-        save_button = QPushButton("Save Rules")
-        save_button.setDefault(True)
-        save_button.clicked.connect(self._save)
-        row.addWidget(save_button)
-        layout.addLayout(row)
-
-    def _save(self):
-        try:
-            save_rules(self.rules_path, parse_rule_lines(self.rules_edit.toPlainText()))
-        except OSError as exc:
-            QMessageBox.warning(self, "Save Failed", str(exc))
-            return
-        self.accept()
-
-
-class HarvestFilterDialog(QDialog):
-    def __init__(self, filter_path: Path, parent=None):
-        super().__init__(parent)
-        self.filter_path = Path(filter_path)
-        self.setWindowTitle("Harvest Filter")
-        self.resize(640, 460)
-        layout = QVBoxLayout(self)
-
-        help_label = QLabel(
-            "One case-insensitive pattern per line. Blank lines and # comments are ignored.\n"
-            "Built-in Cyberpunk noise rules are always applied."
-        )
-        help_label.setWordWrap(True)
-        layout.addWidget(help_label)
-
-        self.filter_edit = QPlainTextEdit()
-        try:
-            self.filter_edit.setPlainText(self.filter_path.read_text(encoding="utf-8"))
-        except OSError:
-            self.filter_edit.setPlainText("")
-        layout.addWidget(self.filter_edit, 1)
-
-        row = QHBoxLayout()
-        row.addStretch(1)
-        cancel_button = QPushButton("Cancel")
-        cancel_button.clicked.connect(self.reject)
-        row.addWidget(cancel_button)
-        save_button = QPushButton("Save Filter")
-        save_button.setDefault(True)
-        save_button.clicked.connect(self._save)
-        row.addWidget(save_button)
-        layout.addLayout(row)
-
-    def _save(self):
-        try:
-            self.filter_path.write_text(self.filter_edit.toPlainText(), encoding="utf-8")
-        except OSError as exc:
-            QMessageBox.warning(self, "Save Failed", str(exc))
-            return
-        self.accept()

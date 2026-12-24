@@ -40,11 +40,21 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   and applies only Add, Replace, Repair, and Remove operations. In-place
   hardlink edits are a no-op; atomic saves that broke a hardlink are repaired.
 - Dropdown menu: `Redeploy Changed Files`, `Refresh Clean Baseline...`,
-  `Dry Run Preview`, `Open State Folder`, `Open Game Root`,
-  `Harvest Filter...`, `Last Operation Report...`, and `Launch Directly`.
+  `Clean-up Baseline...`, `Dry Run Preview`, `Open State Folder`,
+  `Open Game Root`, `Harvest Filter...`, `Last Operation Report...`, and
+  `Launch Directly`.
+- `Clean-up Baseline...` is enabled in Clean state. It opens the shared table
+  window in cleanup mode: `Unclean` rows default to `Move to Overwrite`, `Kept`
+  rows show status `Kept` and default to `Keep`, `Verify game files` rows are
+  report-only, and `Delete...` requires confirmation. Kept rows can be
+  filtered, moved, or explicitly deleted.
+- Redeploy, Restore, and Clean-up Baseline share one large resizable table
+  window (`File`, `Mod`, `Status`, `Size`, `Action`) with status filter chips,
+  search, selected-row bulk buttons, and double-click diff. `Delete` is never
+  a default action in any mode.
 - Preview and result dialogs use aligned key-value rows, have a secondary
   `Show Details` section, and never display raw dictionaries or JSON.
-- Deploy and Restore reports are saved to `<state>/reports/last-operation.json`
+- Operation reports are saved to `<state>/reports/last-operation.json`
   (raw for debugging) and `last-operation.txt` (formatted for the report dialog).
 
 ## Phase 1 Behavior
