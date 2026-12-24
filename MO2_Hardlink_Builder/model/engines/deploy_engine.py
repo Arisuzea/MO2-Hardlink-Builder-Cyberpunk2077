@@ -28,10 +28,13 @@ from .baseline import (
     baseline_stale_reason,
     capture_baseline,
     exe_fingerprint,
+    is_mod_only_key,
+    is_protected_key,
     load_baseline,
     move_collision_safe,
     prune_empty_dirs,
     scan_game_tree,
+    scan_unclean_tree,
     write_baseline,
 )
 from .diagnostics import filesystem_name, free_bytes, running_processes, same_volume
@@ -533,6 +536,13 @@ class DeploymentEngine:
             blockers.append("An interrupted operation exists; run Restore first.")
         if status.get("state") == "Restoring":
             blockers.append("Restore is currently in progress.")
+        if status.get("state") == "Clean":
+            check = self.unclean_check()
+            if check["unclean"]:
+                blockers.append(
+                    f"Unclean baseline: {len(check['unclean'])} file(s) are not part of the vanilla game. "
+                    "Run Clean-up Baseline before deploying."
+                )
 
         desired = self._scan_desired()
         entries = desired["entries"]
@@ -1923,6 +1933,151 @@ class DeploymentEngine:
                 raise
 
     # ---------- baseline and runtime sweep ----------
+
+    def unclean_check(self):
+        """Read-only baseline check; classifies files only while state is Clean."""
+        state = load_state(self.state_dir).get("state", "Clean")
+        baseline = load_baseline(self.state_dir)
+        result = {
+            "state": state,
+            "baselinePresent": baseline is not None,
+            "stale": None,
+            "cleanupEnabled": False,
+            "unclean": [],
+            "verify": [],
+        }
+        if state != "Clean":
+            return result
+        if baseline is not None:
+            stale = baseline_stale_reason(baseline, self.game_root, self.game_executable)
+            if stale:
+                result["stale"] = stale
+                return result
+        unclean, verify = scan_unclean_tree(self.game_root, baseline, self._harvest_filter())
+        result["unclean"] = unclean
+        result["verify"] = verify
+        result["cleanupEnabled"] = True
+        return result
+
+    def cleanup(self, actions=None):
+        """Move, delete, or keep unclean files in a Clean game tree.
+
+        Actions map a game-relative path to 'move' | 'delete' | 'keep';
+        missing entries default to keep. Every action is rechecked against a
+        fresh scan inside the lock; protected/vanilla paths are blocked.
+        """
+        requested = {}
+        for raw_key, action in (actions or {}).items():
+            if action not in ("move", "delete", "keep"):
+                raise ValueError(f"Unknown cleanup action for {raw_key}: {action}")
+            requested[normalize_key(raw_key)] = action
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with InstanceLock(self.state_dir):
+            state = load_state(self.state_dir).get("state", "Clean")
+            if state != "Clean" or long_is_file(self.state_dir / "manifest.json"):
+                raise RuntimeError("Restore the deployment and remove its manifest before cleaning the baseline.")
+            if long_is_file(self.state_dir / "journal.txt"):
+                raise RuntimeError("Finish or clear the deployment journal before cleaning the baseline.")
+            if self._active_run_session() is not None:
+                raise RuntimeError("A game run session is still active; finish the run before cleaning the baseline.")
+            self._process_cache = None
+            procs = self._running()
+            if procs:
+                raise RuntimeError("Running process blocks baseline cleanup: " + ", ".join(procs))
+            baseline = load_baseline(self.state_dir)
+            if baseline is not None:
+                stale = baseline_stale_reason(baseline, self.game_root, self.game_executable)
+                if stale:
+                    raise RuntimeError("Cleanup disabled: " + stale)
+            unclean_rows, _verify = scan_unclean_tree(self.game_root, baseline, self._harvest_filter())
+            unclean = {row["key"]: row for row in unclean_rows}
+            result = {
+                "state": state,
+                "moved": [],
+                "replaced": [],
+                "identicalRemoved": [],
+                "deleted": [],
+                "kept": 0,
+                "blocked": [],
+                "failures": [],
+                "baselineRemoved": 0,
+                "prunedDirs": 0,
+                "reportDir": None,
+            }
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            report_base = self.state_dir / "reports" / f"cleanup-{stamp}"
+            report_rel = report_base.relative_to(self.state_dir).as_posix()
+            cleaned_paths = []
+            for key, action in requested.items():
+                if action == "keep":
+                    result["kept"] += 1
+                    continue
+                row = unclean.get(key)
+                if row is None or is_protected_key(key):
+                    result["blocked"].append(key)
+                    continue
+                rel = row["path"]
+                src = self.game_root / rel
+                try:
+                    if not long_is_file(src):
+                        raise RuntimeError("Source file is missing or not a regular file.")
+                    if action == "move":
+                        dst = self.overwrite_dir / rel
+                        if long_exists(dst):
+                            if not long_is_file(dst):
+                                raise RuntimeError("Overwrite target is not a file.")
+                            if self._files_identical(dst, src):
+                                remove_file(src)
+                                result["identicalRemoved"].append(key)
+                            else:
+                                saved = report_base / "replaced" / rel
+                                move_path(dst, saved)
+                                try:
+                                    move_path(src, dst)
+                                except Exception:
+                                    try:
+                                        move_path(saved, dst)
+                                    except OSError:
+                                        pass
+                                    raise
+                                result["replaced"].append(key)
+                                result["reportDir"] = report_rel
+                        else:
+                            move_path(src, dst)
+                            result["moved"].append(key)
+                    else:
+                        saved = report_base / "deleted" / rel
+                        move_path(src, saved)
+                        result["deleted"].append(key)
+                        result["reportDir"] = report_rel
+                    cleaned_paths.append((key, rel))
+                except (OSError, RuntimeError) as exc:
+                    result["failures"].append({"key": key, "error": str(exc)})
+            candidate_dirs = set()
+            for _key, rel in cleaned_paths:
+                parent = Path(rel).parent
+                while parent.as_posix() not in ("", "."):
+                    candidate_dirs.add(parent.as_posix())
+                    parent = parent.parent
+            if baseline is None:
+                result["prunedDirs"] = prune_empty_dirs(self.game_root, candidate_dirs, [])
+                return result
+            files = baseline.get("files") or {}
+            for key, _rel in cleaned_paths:
+                if key in files:
+                    del files[key]
+                    result["baselineRemoved"] += 1
+            baseline_dirs = baseline.get("dirs") or []
+            protected_dirs = [d for d in baseline_dirs if not is_mod_only_key(d)]
+            result["prunedDirs"] = prune_empty_dirs(self.game_root, candidate_dirs, protected_dirs)
+            gone_dirs = {normalize_key(d) + "/" for d in candidate_dirs if not long_is_dir(self.game_root / d)}
+            kept_dirs = [d for d in baseline_dirs if d not in gone_dirs]
+            if result["baselineRemoved"] or len(kept_dirs) != len(baseline_dirs):
+                baseline["dirs"] = kept_dirs
+                write_baseline(self.state_dir, baseline)
+                if hasattr(self, "_baseline_keys_cache"):
+                    delattr(self, "_baseline_keys_cache")
+            return result
 
     def refresh_baseline(self):
         self.state_dir.mkdir(parents=True, exist_ok=True)

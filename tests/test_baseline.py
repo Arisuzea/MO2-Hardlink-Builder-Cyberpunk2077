@@ -310,6 +310,9 @@ class BaselineTests(unittest.TestCase):
         self.assertNotIn("r6/config/a.txt", manifest["entries"])
 
     def test_baseline_capture_excludes_ephemeral_and_rotated_logs(self):
+        engine = self.f.engine()
+        engine.deploy()
+        engine.restore()
         ephemeral = {
             "r6/logs/run.log.2": "rotated log",
             "bin/x64/plugins/AdvancedCrashReporter/reports/report.txt": "report",
@@ -320,8 +323,7 @@ class BaselineTests(unittest.TestCase):
         for rel, text in ephemeral.items():
             self.f.write_game(rel, text)
         self.f.write_game("r6/config/vanilla.json", "{}")
-        engine = self.f.engine()
-        engine.deploy()
+        engine.refresh_baseline()
         baseline = self.read_baseline()
         self.assertEqual(baseline["schemaVersion"], 2)
         self.assertTrue(baseline["filterHash"])
