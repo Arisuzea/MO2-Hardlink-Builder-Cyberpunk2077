@@ -6,6 +6,7 @@ from pathlib import Path
 from ..qt_compat import (
     ALIGN_RIGHT,
     DECORATION_ROLE,
+    DISPLAY_ROLE,
     EDIT_ROLE,
     EDIT_TRIGGERS_SINGLE_CLICK,
     EXTENDED_SELECTION,

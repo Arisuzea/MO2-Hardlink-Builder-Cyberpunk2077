@@ -1,5 +1,7 @@
 """Pure review table model tests (no Qt widgets)."""
 
+import builtins
+import symtable
 import sys
 import unittest
 from pathlib import Path
@@ -288,6 +290,39 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("controller.open_settings_dialog()", integration)
         self.assertNotIn("controller.open_filter_dialog()", integration.split("def show_fallback_action")[1].split("class HardlinkController")[0])
         self.assertIn('_label = "Settings"', fallback)
+
+    def test_plugin_modules_have_no_undefined_globals(self):
+        missing = {}
+        builtin_names = set(dir(builtins)) | {
+            "__file__",
+            "__name__",
+            "__package__",
+            "__doc__",
+            "__conditional_annotations__",
+        }
+        for path in sorted(PLUGIN.rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            root = symtable.symtable(source, str(path), "exec")
+            defined = {
+                symbol.get_name()
+                for symbol in root.get_symbols()
+                if symbol.is_assigned() or symbol.is_imported() or symbol.is_namespace()
+            }
+            unknown = set()
+
+            def walk(table):
+                for symbol in table.get_symbols():
+                    if symbol.is_referenced() and symbol.is_global():
+                        name = symbol.get_name()
+                        if name not in defined and name not in builtin_names:
+                            unknown.add(name)
+                for child in table.get_children():
+                    walk(child)
+
+            walk(root)
+            if unknown:
+                missing[str(path.relative_to(PLUGIN))] = sorted(unknown)
+        self.assertEqual(missing, {})
 
     def test_normalize_ui_settings_defaults_and_clamps(self):
         from controller.ui_format import UI_SETTING_DEFAULTS, normalize_ui_settings
