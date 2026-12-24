@@ -791,3 +791,102 @@ class PreviewDialog(FormattedDialog):
 class TextReportDialog(QDialog):
     def __init__(self, title: str, subtitle: str, text: str, parent=None):
         super().__init__(parent)
+        self.setWindowTitle(str(title))
+        self.resize(680, 500)
+        layout = QVBoxLayout(self)
+        if subtitle:
+            heading = QLabel(str(subtitle))
+            heading.setWordWrap(True)
+            layout.addWidget(heading)
+        self.text_view = QPlainTextEdit()
+        self.text_view.setReadOnly(True)
+        self.text_view.setPlainText(str(text))
+        layout.addWidget(self.text_view, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close_button = QPushButton("Close")
+        close_button.setDefault(True)
+        close_button.clicked.connect(self.accept)
+        row.addWidget(close_button)
+        layout.addLayout(row)
+
+
+class ExternalRulesDialog(QDialog):
+    def __init__(self, rules_path: Path, parent=None):
+        super().__init__(parent)
+        self.rules_path = Path(rules_path)
+        self.setWindowTitle("External Changes Rules")
+        self.resize(640, 420)
+        layout = QVBoxLayout(self)
+        help_label = QLabel(
+            "Optional sticky rules, one per line:\n"
+            "status|action|pattern|label\n"
+            "status: runtime_modified, refchange, both_changed, deleted_runtime, srcdeleted\n"
+            "action: overwrite, reuse, keep, move_overwrite, delete\n"
+            "Empty by default. Matched rows stay badged and 1-click overridable."
+        )
+        help_label.setWordWrap(True)
+        layout.addWidget(help_label)
+        self.rules_edit = QPlainTextEdit()
+        self.rules_edit.setPlainText(format_rule_lines(load_rules(self.rules_path)))
+        layout.addWidget(self.rules_edit, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel_button = QPushButton("Cancel")
+        cancel_button.clicked.connect(self.reject)
+        row.addWidget(cancel_button)
+        save_button = QPushButton("Save Rules")
+        save_button.setDefault(True)
+        save_button.clicked.connect(self._save)
+        row.addWidget(save_button)
+        layout.addLayout(row)
+
+    def _save(self):
+        try:
+            save_rules(self.rules_path, parse_rule_lines(self.rules_edit.toPlainText()))
+        except OSError as exc:
+            QMessageBox.warning(self, "Save Failed", str(exc))
+            return
+        self.accept()
+
+
+class HarvestFilterDialog(QDialog):
+    def __init__(self, filter_path: Path, parent=None):
+        super().__init__(parent)
+        self.filter_path = Path(filter_path)
+        self.setWindowTitle("Harvest Filter")
+        self.resize(640, 460)
+        layout = QVBoxLayout(self)
+
+        help_label = QLabel(
+            "One case-insensitive pattern per line. Blank lines and # comments are ignored.\n"
+            "Built-in Cyberpunk noise rules are always applied."
+        )
+        help_label.setWordWrap(True)
+        layout.addWidget(help_label)
+
+        self.filter_edit = QPlainTextEdit()
+        try:
+            self.filter_edit.setPlainText(self.filter_path.read_text(encoding="utf-8"))
+        except OSError:
+            self.filter_edit.setPlainText("")
+        layout.addWidget(self.filter_edit, 1)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel_button = QPushButton("Cancel")
+        cancel_button.clicked.connect(self.reject)
+        row.addWidget(cancel_button)
+        save_button = QPushButton("Save Filter")
+        save_button.setDefault(True)
+        save_button.clicked.connect(self._save)
+        row.addWidget(save_button)
+        layout.addLayout(row)
+
+    def _save(self):
+        try:
+            self.filter_path.write_text(self.filter_edit.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Save Failed", str(exc))
+            return
+        self.accept()

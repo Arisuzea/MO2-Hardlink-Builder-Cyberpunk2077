@@ -214,6 +214,38 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("Deploy nlink: 2", tooltip)
         self.assertIn("Live nlink: 0 (missing)", tooltip)
 
+    def test_ui_dialogs_exports_every_symbol_imported_by_integration(self):
+        import ast
+
+        integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
+        dialogs = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        imported = set()
+        for node in ast.parse(integration).body:
+            if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("ui_dialogs"):
+                imported.update(alias.name for alias in node.names)
+        defined = {
+            node.name
+            for node in ast.parse(dialogs).body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self.assertTrue(
+            {"ExternalRulesDialog", "HarvestFilterDialog", "TextReportDialog", "standard_icon"}
+            <= imported
+        )
+        self.assertEqual(imported - defined, set())
+        self.assertIn("self.text_view.setPlainText(str(text))", dialogs)
+        for class_name, save_call in (
+            ("ExternalRulesDialog", "save_rules(self.rules_path"),
+            ("HarvestFilterDialog", "self.filter_path.write_text"),
+        ):
+            cls = next(
+                node for node in ast.parse(dialogs).body
+                if isinstance(node, ast.ClassDef) and node.name == class_name
+            )
+            methods = {node.name for node in cls.body if isinstance(node, ast.FunctionDef)}
+            self.assertTrue({"__init__", "_save"} <= methods)
+            self.assertIn(save_call, dialogs)
+
     def test_review_dialog_contract_source(self):
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
         self.assertIn("class ReviewDialog(QDialog):", source)
