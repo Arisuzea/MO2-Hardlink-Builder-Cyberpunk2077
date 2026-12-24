@@ -63,6 +63,47 @@ def _modlist_warnings(modlist: Any) -> List[str]:
     return warnings
 
 
+UI_SETTING_DEFAULTS = {
+    "popupEnabled": True,
+    "autoCloseSeconds": 8,
+    "reviewMaximized": True,
+    "actionMenuMinWidth": 320,
+}
+
+
+def normalize_ui_settings(values: Any = None) -> Dict[str, Any]:
+    source = values if isinstance(values, dict) else {}
+
+    def flag(key):
+        value = source.get(key, UI_SETTING_DEFAULTS[key])
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("1", "true", "yes", "on"):
+                return True
+            if text in ("0", "false", "no", "off"):
+                return False
+        return UI_SETTING_DEFAULTS[key]
+
+    def bounded(key, low, high):
+        value = source.get(key, UI_SETTING_DEFAULTS[key])
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            number = UI_SETTING_DEFAULTS[key]
+        return max(low, min(high, number))
+
+    return {
+        "popupEnabled": flag("popupEnabled"),
+        "autoCloseSeconds": bounded("autoCloseSeconds", 0, 300),
+        "reviewMaximized": flag("reviewMaximized"),
+        "actionMenuMinWidth": bounded("actionMenuMinWidth", 160, 1600),
+    }
+
+
 @dataclass(frozen=True)
 class PreviewModel:
     title: str
@@ -385,7 +426,7 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
         elif status == "new_unmanaged":
             next_text = f"{label}: new unmanaged file; Move to Overwrite captures it once without relinking."
         elif ephemeral or status == "ephemeral":
-            next_text = f"{label}: log or ephemeral file; Ignore leaves it on disk, Clean... deletes after confirmation."
+            next_text = f"{label}: log or ephemeral file; Ignore leaves it on disk, Clean deletes after confirmation."
         elif status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             next_text = (f"{label}: target diverged or source missing; Leave on disk skips it, "
                          "Move to Overwrite captures the game file once without relinking.")
@@ -461,7 +502,7 @@ def _badge_for_domain(domain: str, rows: Sequence[Any]) -> DomainBadge:
     elif domain == LOGS_EPHEMERAL:
         count = sum(1 for row in domain_rows if str(_row_value(row, "status", "")) in ("ephemeral", "ignored") or _row_value(row, "ephemeral", False))
         text = f"Logs: {format_int(count)} ignored"
-        tooltip = "Collapsed and excluded from default capture. Clean... is destructive and only allowed for non-baseline files."
+        tooltip = "Collapsed and excluded from default capture. Clean is destructive and only allowed for non-baseline files."
     else:
         count = sum(
             1 for row in domain_rows

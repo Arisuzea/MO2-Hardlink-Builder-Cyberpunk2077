@@ -31,9 +31,12 @@ from .controller.game_integration import (
 from .controller.ui_dialogs import (
     ExternalRulesDialog,
     HarvestFilterDialog,
+    OperationResultDialog,
     PreviewDialog,
     ReviewDialog,
+    SettingsDialog,
     TextReportDialog,
+    load_ui_settings,
     standard_icon,
 )
 from .controller.ui_format import (
@@ -100,7 +103,7 @@ def show_fallback_action(organizer, parent, action: str) -> None:
     elif action == "restore":
         controller.open_restore_preview()
     elif action == "settings":
-        controller.open_filter_dialog()
+        controller.open_settings_dialog()
 
 
 class HardlinkController:
@@ -119,6 +122,7 @@ class HardlinkController:
         self._review_button = None
         self._restore_action_button = None
         self._last_operation = None
+        self._result_popup = None
         self._drift_count = 0
         self._new_count = 0
         self._blocked_count = 0
@@ -323,6 +327,7 @@ class HardlinkController:
             ("open_game", "Open Game Root", self.open_game_root),
             ("filter", "Harvest Filter...", self.open_filter_dialog),
             ("rules", "External Rules...", self.open_external_rules),
+            ("settings", "Settings...", self.open_settings_dialog),
             ("report", "Last Operation Report...", self.open_last_report),
             ("launch", "Launch Directly", self.launch_direct),
         )
@@ -1006,6 +1011,7 @@ class HardlinkController:
     ) -> None:
         if self._busy:
             return
+        self._close_result_popup()
         if context is None:
             context = self._current_context()
             if context is None:
@@ -1117,9 +1123,7 @@ class HardlinkController:
                 if actionable > 0:
                     self.open_review()
                 else:
-                    parts = ", ".join(f"{key}: {value}" for key, value in model.rows[:5])
-                    text = "; ".join([f"{model.title}: {parts}", *model.warnings])
-                    self._status_message(text, 9000)
+                    self._show_result_popup(model)
             else:
                 title = {"reconcile": "Redeploy", "cleanup": "Clean-up Baseline"}.get(
                     operation, operation.title()
@@ -1176,6 +1180,46 @@ class HardlinkController:
             return
         dialog = HarvestFilterDialog(PLUGIN_ROOT / "harvest_filters.txt", self.main_window)
         dialog.exec()
+
+    def open_settings_dialog(self) -> None:
+        if self._busy:
+            return
+        dialog = SettingsDialog(self.main_window)
+        dialog.exec()
+
+    def _show_result_popup(self, model) -> None:
+        settings = load_ui_settings()
+        if not settings["popupEnabled"]:
+            parts = ", ".join(f"{key}: {value}" for key, value in model.rows[:5])
+            text = "; ".join([f"{model.title}: {parts}", *model.warnings])
+            self._status_message(text, 9000)
+            return
+        self._close_result_popup()
+        dialog = OperationResultDialog(
+            model, self.main_window, auto_close_seconds=settings["autoCloseSeconds"]
+        )
+        self._result_popup = dialog
+        dialog.finished.connect(lambda _result=0, d=dialog: self._forget_result_popup(d))
+        dialog.show()
+
+    def _close_result_popup(self) -> None:
+        dialog = self._result_popup
+        self._result_popup = None
+        if dialog is None:
+            return
+        try:
+            dialog.close()
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _forget_result_popup(self, dialog) -> None:
+        if self._result_popup is dialog:
+            self._result_popup = None
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
 
     def open_external_rules(self) -> None:
         if self._busy:

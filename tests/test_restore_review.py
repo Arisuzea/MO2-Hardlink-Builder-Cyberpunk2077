@@ -137,7 +137,7 @@ class RestoreReviewProjectionTests(unittest.TestCase):
 
         log_row = data.row_by_key("r6/logs/runtime.log")
         self.assertTrue(data.state.click(log_row["key"], "delete"))
-        self.assertEqual(data.action_label(log_row), "Clean...")
+        self.assertEqual(data.action_label(log_row), "Clean")
         self.assertEqual(data.row_by_key("r6/logs/runtime.log")["domain"], ui_format.LOGS_EPHEMERAL)
 
     def test_zero_exception_restore_enables_restore_button(self):

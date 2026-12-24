@@ -86,5 +86,5 @@ class FallbackRestoreTool(_FallbackTool):
 
 class FallbackSettingsTool(_FallbackTool):
     _action = "settings"
-    _label = "Settings and Harvest Filter"
+    _label = "Settings"
     _icon_name = "settings.png"

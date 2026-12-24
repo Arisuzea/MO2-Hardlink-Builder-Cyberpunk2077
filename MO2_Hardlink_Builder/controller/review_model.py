@@ -165,7 +165,7 @@ class ReviewTableData:
             )
         if (self.mode == "restore" and action == "delete"
                 and row.get("domain") == LOGS_EPHEMERAL):
-            return "Clean..."
+            return "Clean"
         if (self.mode == "restore" and action == "ignore"
                 and row.get("status") in ("runtime_modified", "refchange", "both_changed", "srcdeleted")):
             return "Leave on disk"
@@ -216,7 +216,7 @@ class ReviewTableData:
             }.get(action, "Review action")
         if (status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL
                 or row.get("ephemeral")):
-            return {"ignore": "Ignore", "delete": "Clean..."}.get(action, "Review action")
+            return {"ignore": "Ignore", "delete": "Clean"}.get(action, "Review action")
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             return {
                 "ignore": "Leave on disk",

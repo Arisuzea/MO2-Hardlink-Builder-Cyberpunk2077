@@ -6,26 +6,24 @@ from pathlib import Path
 from ..qt_compat import (
     ALIGN_RIGHT,
     DECORATION_ROLE,
-    DISPLAY_ROLE,
     EDIT_ROLE,
     EDIT_TRIGGERS_SINGLE_CLICK,
-    ELIDE_MIDDLE,
     EXTENDED_SELECTION,
     FORM_ALL_NON_FIXED,
     FORM_DONT_WRAP,
     HORIZONTAL,
     SELECT_ROWS,
-    STYLE_CC_COMBOBOX,
-    STYLE_CE_COMBOBOX,
-    STYLE_PE_INDICATOR_ARROW_DOWN,
     TEXT_SELECTABLE_BY_MOUSE,
     TOOLTIP_ROLE,
     TOOL_BUTTON_TEXT_BESIDE_ICON,
     USER_ROLE,
+    WINDOW_MAXIMIZED,
     QAbstractTableModel,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QIcon,
@@ -40,11 +38,11 @@ from ..qt_compat import (
     SIZE_POLICY_MINIMUM_EXPANDING,
     QSortFilterProxyModel,
     QSplitter,
+    QSpinBox,
     QStyle,
-    QStyleOptionComboBox,
     QStyledItemDelegate,
     QTableView,
-    QToolButton,
+    QTimer,
     QVBoxLayout,
     QWidget,
     Qt,
@@ -66,11 +64,22 @@ from .review_state import (
     STATUS_LABELS,
     choices_for,
 )
-from .ui_format import PreviewModel, build_domain_badges
+from .ui_format import PreviewModel, UI_SETTING_DEFAULTS, build_domain_badges, normalize_ui_settings
 
-CE_ComboBox = STYLE_CE_COMBOBOX
-CC_ComboBox = STYLE_CC_COMBOBOX
-PE_IndicatorArrowDown = STYLE_PE_INDICATOR_ARROW_DOWN
+
+def load_ui_settings() -> dict:
+    store = QSettings("MO2_Hardlink_Builder", "UISettings")
+    values = {key: store.value(key, default) for key, default in UI_SETTING_DEFAULTS.items()}
+    return normalize_ui_settings(values)
+
+
+def save_ui_settings(values) -> dict:
+    normalized = normalize_ui_settings(values)
+    store = QSettings("MO2_Hardlink_Builder", "UISettings")
+    for key, value in normalized.items():
+        store.setValue(key, value)
+    store.sync()
+    return normalized
 
 
 def standard_icon(widget, name: str) -> QIcon:
@@ -211,9 +220,10 @@ class ReviewFilterProxy(QSortFilterProxyModel):
 class ReviewActionDelegate(QStyledItemDelegate):
     """Click/edit Action editor using native QComboBox, no persistent row widgets."""
 
-    def __init__(self, data_obj: ReviewTableData, parent=None):
+    def __init__(self, data_obj: ReviewTableData, action_width=320, parent=None):
         super().__init__(parent)
         self.data_obj = data_obj
+        self.action_width = int(action_width)
 
     def createEditor(self, parent, option, index):
         row = self.data_obj.row_by_key(index.data(USER_ROLE))
@@ -221,43 +231,14 @@ class ReviewActionDelegate(QStyledItemDelegate):
         if not choices:
             return None
         editor = QComboBox(parent)
+        longest = 0
         for action in choices:
             label = self.data_obj.option_label(row, action) if row is not None else ACTION_LABELS.get(action, action)
             editor.addItem(label, action)
+            longest = max(longest, editor.fontMetrics().horizontalAdvance(label))
+        editor.setMaxVisibleItems(max(1, len(choices)))
+        editor.view().setMinimumWidth(max(self.action_width, longest + 64))
         return editor
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        if not index.isValid() or not is_editable_column(index.column()):
-            return
-        widget = getattr(option, "widget", None)
-        style = widget.style() if widget is not None else None
-        if style is None:
-            return
-        combo = QStyleOptionComboBox()
-        combo.rect = option.rect.adjusted(1, 1, -1, -1)
-        combo.palette = option.palette
-        combo.state = option.state
-        combo.currentText = str(index.data(DISPLAY_ROLE) or "")
-        combo.editable = False
-        try:
-            if CC_ComboBox is not None and hasattr(style, "drawComplexControl"):
-                style.drawComplexControl(CC_ComboBox, combo, painter, widget)
-            elif CE_ComboBox is not None:
-                style.drawControl(CE_ComboBox, combo, painter, widget)
-            else:
-                raise AttributeError("Qt combo style control unavailable")
-        except Exception:
-            arrow_rect = option.rect.adjusted(option.rect.width() - 18, 0, -4, 0)
-            arrow = QStyleOptionComboBox()
-            arrow.rect = arrow_rect
-            arrow.palette = option.palette
-            arrow.state = option.state
-            if PE_IndicatorArrowDown is not None:
-                try:
-                    style.drawPrimitive(PE_IndicatorArrowDown, arrow, painter, widget)
-                except Exception:
-                    pass
 
     def setEditorData(self, editor, index):
         row = self.data_obj.row_by_key(index.data(USER_ROLE))
@@ -307,6 +288,7 @@ class ReviewDialog(QDialog):
         self.choice = None
         self._profile_key = str(profile_key or "")
         self._chip_guard = False
+        self._ui_settings = load_ui_settings()
         raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
         base_counts = dict(getattr(model, "restore_counts", ()) or ())
         self.data = ReviewTableData(raw_rows, mode=self.mode, base_counts=base_counts)
@@ -337,19 +319,15 @@ class ReviewDialog(QDialog):
         layout.addWidget(self.warnings_label)
 
         filters = QHBoxLayout()
-        self.all_chip = QToolButton(self)
-        self.all_chip.setText("All")
+        self.all_chip = QPushButton("All", self)
         self.all_chip.setCheckable(True)
         self.all_chip.setChecked(True)
-        self.all_chip.setProperty("chip", True)
         self.all_chip.clicked.connect(lambda checked=False: self._chip_clicked("All", bool(checked)))
         filters.addWidget(self.all_chip)
         self.chips = {}
         for name in STATE_CHIPS:
-            chip = QToolButton(self)
-            chip.setText(str(name))
+            chip = QPushButton(str(name), self)
             chip.setCheckable(True)
-            chip.setProperty("chip", True)
             chip.clicked.connect(lambda checked=False, n=name: self._chip_clicked(n, bool(checked)))
             filters.addWidget(chip)
             self.chips[name] = chip
@@ -382,7 +360,11 @@ class ReviewDialog(QDialog):
             header.setSectionResizeMode(0, _HEADER_STRETCH)
         for column, width_value in ((1, 165), (2, 140), (3, 90), (4, 180)):
             header.resizeSection(column, width_value)
-        self.table.setItemDelegateForColumn(ACTION_COLUMN, ReviewActionDelegate(self.data, self))
+        self.table.setItemDelegateForColumn(
+            ACTION_COLUMN,
+            ReviewActionDelegate(self.data, self._ui_settings["actionMenuMinWidth"], self),
+        )
+        self.table.clicked.connect(self._on_cell_clicked)
         self.table.doubleClicked.connect(self._on_double_click)
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.table, 1)
@@ -395,20 +377,25 @@ class ReviewDialog(QDialog):
         self.empty_label.setWordWrap(True)
         layout.addWidget(self.empty_label)
 
-        bulk = QHBoxLayout()
+        self.bulk_widget = QWidget(self)
+        self.bulk_layout = QGridLayout(self.bulk_widget)
+        self.bulk_layout.setContentsMargins(0, 0, 0, 0)
+        self.bulk_layout.setHorizontalSpacing(6)
+        self.bulk_layout.setVerticalSpacing(6)
+        self._bulk_order = []
         self.bulk_buttons = {}
         if self.mode == "cleanup":
             bulk_specs = (
                 ("Keep", "keep", False),
                 ("Move to Overwrite", "move", False),
-                ("Delete...", "delete", True),
+                ("Delete", "delete", True),
             )
         elif self.mode == "restore":
             bulk_specs = (
                 ("Move to Overwrite", "move_overwrite", False),
                 ("Ignore", "ignore", False),
-                ("Delete...", "delete", True),
-                ("Clean...", "delete_logs", True),
+                ("Delete", "delete", True),
+                ("Clean", "delete_logs", True),
             )
         else:
             bulk_specs = (
@@ -417,19 +404,20 @@ class ReviewDialog(QDialog):
                 ("Set Keep Deleted", "keep", False),
                 ("Move to Overwrite", "move_overwrite", False),
                 ("Ignore", "ignore", False),
-                ("Delete...", "delete", True),
-                ("Clean...", "delete_logs", True),
+                ("Delete", "delete", True),
+                ("Clean", "delete_logs", True),
             )
         for label, action, confirm in bulk_specs:
             button = QPushButton(label, self)
+            button.ensurePolished()
+            button.setMinimumWidth(max(button.sizeHint().width(), button.fontMetrics().horizontalAdvance(label) + 32))
             button.clicked.connect(
                 lambda checked=False, a=action, c=confirm: self._bulk(a, c)
             )
             button.setEnabled(False)
-            bulk.addWidget(button)
+            self._bulk_order.append(button)
             self.bulk_buttons[action] = button
-        bulk.addStretch(1)
-        layout.addLayout(bulk)
+        layout.addWidget(self.bulk_widget)
 
         footer_row = QHBoxLayout()
         self.footer_label = QLabel(self.data.footer_text())
@@ -447,54 +435,22 @@ class ReviewDialog(QDialog):
         self._settings = QSettings("MO2_Hardlink_Builder", "ReviewDialog")
         suffix = self._profile_key or "default"
         try:
-            saved_geometry = self._settings.value(f"geometry/{suffix}")
-            if saved_geometry is not None:
-                self.restoreGeometry(saved_geometry)
             saved_header = self._settings.value(f"header/{suffix}")
             if saved_header is not None:
                 header.restoreState(saved_header)
+            if not self._ui_settings["reviewMaximized"]:
+                saved_geometry = self._settings.value(f"geometry/{suffix}")
+                if saved_geometry is not None:
+                    self.restoreGeometry(saved_geometry)
         except Exception:
             pass
+        if self._ui_settings["reviewMaximized"]:
+            self.setWindowState(self.windowState() | WINDOW_MAXIMIZED)
 
-        self._apply_palette_style()
         self._update_filter()
         self._refresh_footer()
-
-    def _apply_palette_style(self):
-        palette = self.palette()
-
-        def color(role):
-            try:
-                value = getattr(palette, role)()
-                return value.color().name()
-            except Exception:
-                return palette.windowText().color().name()
-
-        text = color("windowText")
-        base = color("base")
-        alternate = color("alternateBase")
-        button = color("button")
-        mid = color("mid")
-        highlight = color("highlight")
-        highlighted_text = color("highlightedText")
-        self.setStyleSheet(
-            "QLabel[role=\"title\"] { color: %s; }"
-            "QLabel[role=\"status\"] { color: %s; }"
-            "QTableView { background: %s; alternate-background-color: %s; color: %s; border: 1px solid %s;"
-            " selection-background-color: %s; selection-color: %s; }"
-            "QLineEdit { background: %s; color: %s; border: 1px solid %s; border-radius: 4px; padding: 4px 8px; }"
-            "QPushButton { background: %s; color: %s; border: 1px solid %s; border-radius: 4px; padding: 5px 10px; }"
-            "QToolButton[chip=\"true\"] { color: %s; border: 1px solid %s; border-radius: 11px; padding: 3px 10px; }"
-            "QToolButton[chip=\"true\"]:checked { background: %s; color: %s; border: 1px solid %s; }"
-            % (
-                text, mid,
-                base, alternate, text, mid, highlight, highlighted_text,
-                base, text, mid,
-                button, text, mid,
-                text, mid,
-                highlight, highlighted_text, highlight,
-            )
-        )
+        self._layout_bulk_buttons(max(1, self.width() - 64))
+        self.table.setFocus()
 
     def _chip_clicked(self, name, checked):
         if self._chip_guard:
@@ -590,6 +546,22 @@ class ReviewDialog(QDialog):
         self._refresh_footer()
         self._update_bulk_buttons()
 
+    def _on_cell_clicked(self, index):
+        if not index.isValid() or index.column() != ACTION_COLUMN:
+            return
+        if not is_editable_column(index.column()):
+            return
+        QTimer.singleShot(0, lambda i=index: self._open_action_popup(i))
+
+    def _open_action_popup(self, index):
+        if not index.isValid() or index.column() != ACTION_COLUMN:
+            return
+        self.table.setCurrentIndex(index)
+        self.table.edit(index)
+        editors = [item for item in self.table.findChildren(QComboBox) if item.isVisible()]
+        if editors:
+            editors[-1].showPopup()
+
     def _on_double_click(self, index):
         if not index.isValid() or index.column() == ACTION_COLUMN:
             return
@@ -597,6 +569,31 @@ class ReviewDialog(QDialog):
         row = self.data.row_for_index(source_row)
         if row is not None:
             DiffDialog(row, self).exec()
+
+    def _layout_bulk_buttons(self, width):
+        width = max(1, int(width))
+        if getattr(self, "_bulk_width", None) == width:
+            return
+        self._bulk_width = width
+        while self.bulk_layout.count():
+            self.bulk_layout.takeAt(0)
+        gap = self.bulk_layout.horizontalSpacing()
+        row = column = 0
+        used = 0
+        for button in self._bulk_order:
+            needed = button.minimumWidth()
+            if column and used + gap + needed > width:
+                row += 1
+                column = 0
+                used = 0
+            self.bulk_layout.addWidget(button, row, column)
+            used = needed if column == 0 else used + gap + needed
+            column += 1
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "bulk_layout"):
+            self._layout_bulk_buttons(self.width() - 64)
 
     def _refresh_footer(self, *_args):
         self.footer_label.setText(self.data.footer_text())
@@ -624,7 +621,8 @@ class ReviewDialog(QDialog):
         try:
             if self._settings is not None:
                 suffix = self._profile_key or "default"
-                self._settings.setValue(f"geometry/{suffix}", self.saveGeometry())
+                if not self.isMaximized():
+                    self._settings.setValue(f"geometry/{suffix}", self.saveGeometry())
                 self._settings.setValue(
                     f"header/{suffix}", self.table.horizontalHeader().saveState()
                 )
@@ -890,3 +888,135 @@ class HarvestFilterDialog(QDialog):
             QMessageBox.warning(self, "Save Failed", str(exc))
             return
         self.accept()
+
+
+def _section_label(text, parent):
+    label = QLabel(str(text), parent)
+    font = label.font()
+    font.setBold(True)
+    label.setFont(font)
+    return label
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Hardlink Builder Settings")
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(_section_label("Notifications", self))
+        self.popup_check = QCheckBox("Show a result pop-up after operations", self)
+        self.popup_check.setToolTip(
+            "Show a native summary after Deploy, Redeploy, Restore, and Clean-up."
+        )
+        self.popup_check.toggled.connect(self._popup_toggled)
+        layout.addWidget(self.popup_check)
+        notifications = QFormLayout()
+        self.seconds_spin = QSpinBox(self)
+        self.seconds_spin.setRange(0, 300)
+        self.seconds_spin.setSpecialValueText("Stay open")
+        self.seconds_spin.setSuffix(" seconds")
+        self.seconds_spin.setToolTip("0 keeps the pop-up open until you close it.")
+        notifications.addRow("Auto-close after", self.seconds_spin)
+        layout.addLayout(notifications)
+
+        layout.addWidget(_section_label("Review window", self))
+        self.maximize_check = QCheckBox("Open the review window maximized", self)
+        self.maximize_check.setToolTip("Start Redeploy, Restore, and Clean-up tables at maximum size.")
+        layout.addWidget(self.maximize_check)
+        review = QFormLayout()
+        self.action_width_spin = QSpinBox(self)
+        self.action_width_spin.setRange(160, 1600)
+        self.action_width_spin.setSingleStep(20)
+        self.action_width_spin.setSuffix(" px")
+        self.action_width_spin.setToolTip(
+            "Minimum width of the Action dropdown list; wide labels make it grow."
+        )
+        review.addRow("Action menu width", self.action_width_spin)
+        layout.addLayout(review)
+
+        row = QHBoxLayout()
+        self.reset_button = QPushButton("Reset Defaults", self)
+        self.reset_button.clicked.connect(lambda: self._populate(UI_SETTING_DEFAULTS))
+        row.addWidget(self.reset_button)
+        row.addStretch(1)
+        cancel_button = QPushButton("Cancel", self)
+        cancel_button.clicked.connect(self.reject)
+        row.addWidget(cancel_button)
+        self.save_button = QPushButton("Save", self)
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self._save)
+        row.addWidget(self.save_button)
+        layout.addLayout(row)
+
+        self.values = load_ui_settings()
+        self._populate(self.values)
+
+    def _populate(self, values):
+        self.popup_check.setChecked(bool(values["popupEnabled"]))
+        self.seconds_spin.setValue(int(values["autoCloseSeconds"]))
+        self.maximize_check.setChecked(bool(values["reviewMaximized"]))
+        self.action_width_spin.setValue(int(values["actionMenuMinWidth"]))
+        self._popup_toggled(self.popup_check.isChecked())
+
+    def _popup_toggled(self, checked):
+        self.seconds_spin.setEnabled(bool(checked))
+
+    def _save(self):
+        self.values = save_ui_settings({
+            "popupEnabled": self.popup_check.isChecked(),
+            "autoCloseSeconds": self.seconds_spin.value(),
+            "reviewMaximized": self.maximize_check.isChecked(),
+            "actionMenuMinWidth": self.action_width_spin.value(),
+        })
+        self.accept()
+
+
+class OperationResultDialog(QDialog):
+    def __init__(self, model, parent=None, auto_close_seconds=8):
+        super().__init__(parent)
+        self.setModal(False)
+        self.setWindowTitle(str(model.title))
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(_section_label(model.title, self))
+        subtitle = str(getattr(model, "subtitle", "") or "")
+        if subtitle:
+            subtitle_label = QLabel(subtitle, self)
+            subtitle_label.setWordWrap(True)
+            layout.addWidget(subtitle_label)
+
+        form = QFormLayout()
+        for key, value in tuple(getattr(model, "rows", ()) or ())[:5]:
+            form.addRow(str(key), QLabel(str(value), self))
+        layout.addLayout(form)
+
+        warnings = tuple(getattr(model, "warnings", ()) or ())
+        if warnings:
+            warning_label = QLabel("\n".join(str(item) for item in warnings), self)
+            warning_label.setWordWrap(True)
+            layout.addWidget(warning_label)
+
+        self.auto_close_seconds = max(0, int(auto_close_seconds))
+        if self.auto_close_seconds:
+            note = f"Closes automatically in {self.auto_close_seconds} seconds."
+        else:
+            note = "Stays open until closed."
+        note_label = QLabel(note, self)
+        layout.addWidget(note_label)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        close_button = QPushButton("Close", self)
+        close_button.setDefault(True)
+        close_button.clicked.connect(self.accept)
+        row.addWidget(close_button)
+        layout.addLayout(row)
+
+        if self.auto_close_seconds:
+            self._auto_close_timer = QTimer(self)
+            self._auto_close_timer.setSingleShot(True)
+            self._auto_close_timer.timeout.connect(self.accept)
+            self._auto_close_timer.start(self.auto_close_seconds * 1000)

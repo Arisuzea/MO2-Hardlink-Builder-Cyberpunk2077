@@ -195,7 +195,7 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("Kept", STATE_CHIPS)
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
         self.assertIn("for name in STATE_CHIPS:", source)
-        self.assertIn("chip.setText(str(name))", source)
+        self.assertIn("chip = QPushButton(str(name), self)", source)
         self.assertNotIn("chip.setText(chip_label(domain))", source)
 
     def test_overview_backup_and_nlink_fields(self):
@@ -255,13 +255,60 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("self.mode == \"cleanup\"", source)
         self.assertIn("(\"Keep\", \"keep\", False)", source)
         self.assertIn("(\"Move to Overwrite\", \"move\", False)", source)
-        self.assertIn("(\"Delete...\", \"delete\", True)", source)
-        self.assertIn("self.setStyleSheet(", source)
-        self.assertIn("palette = self.palette()", source)
+        self.assertIn("(\"Delete\", \"delete\", True)", source)
+        self.assertNotIn("Delete...", source)
+        self.assertNotIn("self.setStyleSheet(", source)
+        self.assertNotIn("_apply_palette_style", source)
+        self.assertNotIn("QToolButton", source)
+        self.assertIn("class SettingsDialog(QDialog):", source)
+        self.assertIn("class OperationResultDialog(QDialog):", source)
+        self.assertIn("self.setWindowState(self.windowState() | WINDOW_MAXIMIZED)", source)
+        self.assertIn('ReviewActionDelegate(self.data, self._ui_settings["actionMenuMinWidth"], self)', source)
+        self.assertIn("self.table.clicked.connect(self._on_cell_clicked)", source)
+        self.assertIn("self.table.edit(index)", source)
+        self.assertIn("editors[-1].showPopup()", source)
+        self.assertIn("editor.setMaxVisibleItems(max(1, len(choices)))", source)
+        self.assertIn("QPushButton(label, self)", source)
+        self.assertIn("def _layout_bulk_buttons(self, width):", source)
+        self.assertIn("def resizeEvent(self, event):", source)
         self.assertNotIn("QFormLayout", source.split("class ReviewDialog(QDialog):")[1].split("class FormattedDialog(QDialog):")[0])
         self.assertNotIn("QSplitter", source.split("class ReviewDialog(QDialog):")[1].split("class FormattedDialog(QDialog):")[0])
         for legacy in ("Consequence", "Proof", "Domain", "scope_combo"):
             self.assertNotIn(legacy, source)
+
+    def test_ui_followup_wiring_contract_source(self):
+        integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
+        fallback = (PLUGIN / "fallback_tools.py").read_text(encoding="utf-8")
+        self.assertIn('("settings", "Settings...", self.open_settings_dialog)', integration)
+        self.assertIn("SettingsDialog(self.main_window)", integration)
+        self.assertIn("OperationResultDialog(", integration)
+        self.assertIn('if not settings["popupEnabled"]:', integration)
+        self.assertIn("self._show_result_popup(model)", integration)
+        self.assertIn("self._close_result_popup()", integration)
+        self.assertIn("controller.open_settings_dialog()", integration)
+        self.assertNotIn("controller.open_filter_dialog()", integration.split("def show_fallback_action")[1].split("class HardlinkController")[0])
+        self.assertIn('_label = "Settings"', fallback)
+
+    def test_normalize_ui_settings_defaults_and_clamps(self):
+        from controller.ui_format import UI_SETTING_DEFAULTS, normalize_ui_settings
+
+        self.assertEqual(normalize_ui_settings(), UI_SETTING_DEFAULTS)
+        parsed = normalize_ui_settings({
+            "popupEnabled": "false",
+            "autoCloseSeconds": "500",
+            "reviewMaximized": "0",
+            "actionMenuMinWidth": "20",
+        })
+        self.assertEqual(parsed, {
+            "popupEnabled": False,
+            "autoCloseSeconds": 300,
+            "reviewMaximized": False,
+            "actionMenuMinWidth": 160,
+        })
+        bad = normalize_ui_settings({"autoCloseSeconds": "nope", "actionMenuMinWidth": 99999})
+        self.assertEqual(bad["autoCloseSeconds"], 8)
+        self.assertEqual(bad["actionMenuMinWidth"], 1600)
+        self.assertTrue(normalize_ui_settings({"popupEnabled": "on"})["popupEnabled"])
 
 
 if __name__ == "__main__":
