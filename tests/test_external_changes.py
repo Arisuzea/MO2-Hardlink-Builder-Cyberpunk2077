@@ -232,7 +232,35 @@ class ExternalChangeEngineTests(unittest.TestCase):
         self.assertEqual(over_copy.read_text(encoding="utf-8"), '{"v": 2}')
         self.assertFalse(list((self.f.state / "reports").glob("runtime-replaced-*/" + rel)))
 
-    def test_restore_mod_sourced_copy_collision_keeps_existing_overwrite(self):
+    def test_restore_overwrite_owned_copy_replaces_without_backup(self):
+        engine = self.f.engine()
+        engine.deploy()
+        rel = "r6/config/owcopy.txt"
+        game = self.f.game / rel
+        over = self.f.overwrite / rel
+        self.f.write_game(rel, "runtime1")
+        real_link = os.link
+
+        def flaky_link(src, dst, *args, **kwargs):
+            if str(dst).lower().endswith("owcopy.txt"):
+                raise OSError("simulated hardlink failure")
+            return real_link(src, dst, *args, **kwargs)
+
+        with mock.patch("os.link", side_effect=flaky_link):
+            swept = engine.sweep_runtime_files()
+        self.assertEqual(swept["captured"], 1)
+        self.assertEqual(engine.read_manifest()["entries"][rel]["method"], "copy")
+        self.assertNotEqual(game.stat().st_ino, over.stat().st_ino)
+        tmp = game.with_name("game.tmp")
+        tmp.write_text("runtime2", encoding="utf-8")
+        os.replace(tmp, game)
+        result = engine.restore()
+        self.assertIn(rel, result["runtime_replaced"])
+        self.assertEqual(over.read_text(encoding="utf-8"), "runtime2")
+        self.assertFalse(game.exists())
+        self.assertFalse(list((self.f.state / "reports").glob("runtime-replaced-*")))
+
+    def test_restore_mod_sourced_copy_collision_overwrites_existing(self):
         engine = self._deployed()
         game_rcf = self.f.game / RCF_REL
         atomic_text(game_rcf, "runtime")
@@ -240,11 +268,10 @@ class ExternalChangeEngineTests(unittest.TestCase):
         existing.parent.mkdir(parents=True, exist_ok=True)
         existing.write_text("existing", encoding="utf-8")
         result = engine.restore()
-        self.assertIn(RCF_REL, result["overwrite_conflicts"])
-        self.assertEqual(existing.read_text(encoding="utf-8"), "existing")
+        self.assertEqual(result["overwrite_conflicts"], [])
+        self.assertEqual(existing.read_text(encoding="utf-8"), "runtime")
         self.assertFalse(game_rcf.exists())
-        conflicts = list((self.f.state / "reports").glob("overwrite-conflicts-*/" + RCF_REL))
-        self.assertEqual(conflicts[0].read_text(encoding="utf-8"), "runtime")
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
 
     def test_toctou_mismatch_reflags_row_without_overwriting_newer_data(self):
         engine = self._deployed()

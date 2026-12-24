@@ -203,32 +203,30 @@ class BaselineTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual((self.f.overwrite / RCF_REL).read_text(encoding="utf-8"), "replacement")
 
-    def test_overwrite_collision_never_clobbers_existing(self):
+    def test_restore_collision_overwrites_existing_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         self.f.write(self.f.overwrite / "r6/conflict.txt", "existing")
         self.f.write_game("r6/conflict.txt", "incoming")
+        preview = engine.restore_preview()
+        self.assertIn("r6/conflict.txt", preview["planned_capture"])
+        self.assertEqual(preview["overwrite_conflicts"], [])
         result = engine.restore()
-        self.assertEqual((self.f.overwrite / "r6/conflict.txt").read_text(encoding="utf-8"), "existing")
-        conflicts = result["overwrite_conflicts"]
-        self.assertIn("r6/conflict.txt", conflicts)
-        recovered = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/conflict.txt"))
-        self.assertTrue(recovered)
-        self.assertEqual(recovered[0].read_text(encoding="utf-8"), "incoming")
+        self.assertEqual((self.f.overwrite / "r6/conflict.txt").read_text(encoding="utf-8"), "incoming")
+        self.assertEqual(result["overwrite_conflicts"], [])
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
         self.assertFalse((self.f.game / "r6/conflict.txt").exists())
 
-    def test_exit_sweep_collision_never_clobbers_existing(self):
+    def test_exit_sweep_collision_overwrites_existing_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         self.f.write(self.f.overwrite / "r6/conflict.txt", "existing")
         self.f.write_game("r6/conflict.txt", "incoming")
         result = engine.sweep_runtime_files()
-        self.assertEqual((self.f.overwrite / "r6/conflict.txt").read_text(encoding="utf-8"), "existing")
-        self.assertIn("r6/conflict.txt", result["conflicts"])
-        conflicts = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/conflict.txt"))
-        self.assertTrue(conflicts)
-        self.assertEqual(conflicts[0].read_text(encoding="utf-8"), "incoming")
-        self.assertFalse((self.f.game / "r6/conflict.txt").exists())
+        self.assertEqual((self.f.overwrite / "r6/conflict.txt").read_text(encoding="utf-8"), "incoming")
+        self.assertEqual(result["conflicts"], [])
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
+        self.assertEqual((self.f.game / "r6/conflict.txt").read_text(encoding="utf-8"), "incoming")
 
     def test_manual_overwrite_delete_then_redeploy_unlinks_game_copy(self):
         engine = self.f.engine()

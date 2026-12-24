@@ -6,7 +6,6 @@ import os
 import shutil
 import stat as stat_module
 import time
-from datetime import datetime
 from pathlib import Path
 
 from .baseline import (
@@ -14,7 +13,7 @@ from .baseline import (
     is_link_or_junction,
     load_baseline,
     load_kept_keys,
-    move_collision_safe,
+    move_to_overwrite,
     prune_empty_dirs,
     scan_game_tree,
 )
@@ -229,28 +228,22 @@ class RestoreEngine:
     def _entry_method(self, key, info):
         return info.get("method") or link_method_for_key(key)
 
-    def _restore_copy_target(self, key, info, target, result, recovery_root, reports_dir, stamp, remember_parents):
+    def _restore_copy_target(self, key, info, target, result, remember_parents):
         rel_target = info.get("preferredPath", key)
         ow_dest = self.overwrite_dir / rel_target
         source = Path(info.get("source", ""))
         overwrite_owned = info.get("mod") == "Overwrite" or _within(source, self.overwrite_dir)
         if copy_target_modified(target, info):
             if overwrite_owned:
-                backup = reports_dir / f"runtime-replaced-{stamp}" / rel_target
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                if long_exists(ow_dest) and not is_same_file(target, ow_dest):
-                    make_writable(ow_dest)
-                    shutil.copy2(ensure_long_path(ow_dest), ensure_long_path(backup))
-                if long_exists(ow_dest) and is_same_file(target, ow_dest):
+                if is_same_file(target, ow_dest):
                     remove_file(target)
                 else:
                     make_writable(target)
-                    make_writable(ow_dest)
-                    move_path(target, ow_dest)
+                    move_to_overwrite(target, ow_dest)
                 result["runtime_replaced"].append(key)
                 result["captured_runtime"].append(key)
             else:
-                action = move_collision_safe(target, ow_dest, recovery_root, rel_target)
+                action = move_to_overwrite(target, ow_dest)
                 if action == "samefile":
                     if remove_redundant_game_link(target, ow_dest):
                         result["samefile_removed"].append(key)
@@ -259,8 +252,6 @@ class RestoreEngine:
                 else:
                     result["captured_runtime"].append(key)
                     result["harvested"] += 1
-                    if action == "conflict":
-                        result["overwrite_conflicts"].append(rel_target)
             remember_parents(target)
             result["removed"] += 1
             return
@@ -363,12 +354,8 @@ class RestoreEngine:
                 for rel, key in untracked:
                     src = self.game_root / rel
                     dst = self.overwrite_dir / rel
-                    if long_exists(dst):
-                        if is_same_file(src, dst):
-                            result["planned_remove"].append(key)
-                        else:
-                            result["overwrite_conflicts"].append(rel)
-                            result["planned_capture"].append(key)
+                    if long_exists(dst) and is_same_file(src, dst):
+                        result["planned_remove"].append(key)
                     else:
                         result["planned_capture"].append(key)
         result["protected_basegame_deletions"] = sum(
@@ -414,9 +401,6 @@ class RestoreEngine:
             "relink_after_capture": bool(relink_after_capture),
         }
         result["runtimeCapture"] = result["captured_runtime"]
-        reports_dir = self.state_dir / "reports"
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        recovery_root = reports_dir / f"overwrite-conflicts-{stamp}"
         deploy_parent_dirs = set()
         runtime_parent_dirs = set()
         baseline = load_baseline(self.state_dir)
@@ -466,10 +450,7 @@ class RestoreEngine:
                     result["identity_conflicts"].append(key)
                     continue
                 try:
-                    self._restore_copy_target(
-                        key, info, target, result, recovery_root,
-                        reports_dir, stamp, remember_parents,
-                    )
+                    self._restore_copy_target(key, info, target, result, remember_parents)
                 except OSError as exc:
                     result["identity_conflicts"].append(key)
                     result["sweep_failures"].append({"key": key, "error": str(exc)})
@@ -481,9 +462,7 @@ class RestoreEngine:
             else:
                 rel_target = info.get("preferredPath", key)
                 try:
-                    action = move_collision_safe(
-                        target, self.overwrite_dir / rel_target, recovery_root, rel_target
-                    )
+                    action = move_to_overwrite(target, self.overwrite_dir / rel_target)
                     if action == "samefile":
                         if remove_redundant_game_link(target, self.overwrite_dir / rel_target):
                             result["samefile_removed"].append(key)
@@ -493,8 +472,6 @@ class RestoreEngine:
                     else:
                         result["captured_runtime"].append(key)
                         remember_parents(target)
-                        if action == "conflict":
-                            result["overwrite_conflicts"].append(rel_target)
                 except OSError as exc:
                     result["identity_conflicts"].append(key)
                     result["sweep_failures"].append({"key": key, "error": str(exc)})
@@ -516,14 +493,8 @@ class RestoreEngine:
                 if actual != expected:
                     ow_dest = self.overwrite_dir / rel
                     ow_dest.parent.mkdir(parents=True, exist_ok=True)
-                    if action == "keep_both" or (long_exists(ow_dest) and sha256_file(ow_dest) != actual):
-                        conflict = recovery_root / rel
-                        conflict.parent.mkdir(parents=True, exist_ok=True)
-                        move_path(target, conflict)
-                        result["overwrite_conflicts"].append(rel)
-                        result["generated_removed"] += 1
-                        remember_parents(target)
-                        continue
+                    if long_is_file(ow_dest):
+                        make_writable(ow_dest)
                     shutil.copy2(ensure_long_path(target), ensure_long_path(ow_dest))
                     result["generated_saved"] += 1
                 remove_file(target)
@@ -593,7 +564,7 @@ class RestoreEngine:
                 continue
             dst = self.overwrite_dir / rel
             try:
-                action = move_collision_safe(src, dst, recovery_root, rel)
+                action = move_to_overwrite(src, dst)
             except OSError as exc:
                 result["sweep_failures"].append({"key": key, "error": str(exc)})
                 continue
@@ -607,10 +578,6 @@ class RestoreEngine:
                     remember_runtime_parent(src)
                 else:
                     result["samefile_skipped"].append(key)
-            else:
-                result["overwrite_conflicts"].append(rel)
-                if not long_exists(src):
-                    remember_runtime_parent(src)
 
         for rel, key in noise:
             if actions.get(normalize_key(key)) != "delete":

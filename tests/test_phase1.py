@@ -280,18 +280,16 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(result["whitelisted"], 0)
         self.assertEqual(source_db.read_text(encoding="utf-8"), "changed db")
 
-    def test_harvest_conflict_keeps_existing_and_writes_recovery(self):
+    def test_harvest_overwrites_existing_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         self.f.write(self.f.overwrite / "r6/storages/Conflict.json", "existing")
         self.f.write_game("r6/storages/Conflict.json", "incoming")
         result = engine.restore()
-        self.assertEqual((self.f.overwrite / "r6/storages/Conflict.json").read_text(encoding="utf-8"), "existing")
+        self.assertEqual((self.f.overwrite / "r6/storages/Conflict.json").read_text(encoding="utf-8"), "incoming")
         self.assertFalse((self.f.game / "r6/storages/Conflict.json").exists())
-        self.assertTrue(result["overwrite_conflicts"])
-        recovery_files = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/storages/Conflict.json"))
-        self.assertTrue(recovery_files)
-        self.assertEqual(recovery_files[0].read_text(encoding="utf-8"), "incoming")
+        self.assertEqual(result["overwrite_conflicts"], [])
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
 
     def test_hardlink_fallback_copy_is_recorded(self):
         self.f.write(self.f.overwrite / "r6/config/Fallback.txt", "fallback")

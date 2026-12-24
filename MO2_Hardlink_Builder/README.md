@@ -93,12 +93,10 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   folders pruned. `refresh_baseline` refuses while mod-only locations contain
   anything except kept files and `mods/.stub`.
 - Restore sweeps `current_game_files - clean_baseline - deploy_manifest` into
-  `overwrite/` with collision safety: existing different files are kept and
-  the incoming file is moved under `reports/overwrite-conflicts-<stamp>/`;
-  `samefile` collisions remove the redundant game link after re-verifying
-  identity, keeping `overwrite/` intact. Dirty deployed targets from atomic
-  saves are captured to `overwrite/` before restoring vanilla backups.
-  Only directories absent from the baseline are pruned.
+  `overwrite/`, replacing any existing file; `samefile` collisions remove the
+  redundant game link after re-verifying identity. Dirty deployed targets from
+  atomic saves overwrite their `overwrite/` copy before restoring vanilla
+  backups. Only directories absent from the baseline are pruned.
 - A missing or stale baseline skips the sweep with an inline warning. The
   baseline survives Restore and is never deleted by cleanup.
 - When state is Deployed or Dirty, game/tool exit sweeps untracked runtime

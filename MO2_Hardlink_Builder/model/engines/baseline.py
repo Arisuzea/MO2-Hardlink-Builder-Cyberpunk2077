@@ -7,7 +7,14 @@ from ctypes import wintypes
 from pathlib import Path
 
 from ..state import atomic_write_json, now_iso, read_json
-from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_dir, normalize_key
+from .path_utils import (
+    ensure_long_path,
+    is_same_file,
+    long_exists,
+    long_is_dir,
+    long_is_file,
+    normalize_key,
+)
 
 BASELINE_FILE = "clean_baseline.json"
 KEPT_FILE = "kept_files.json"
@@ -395,21 +402,18 @@ def scan_unclean_tree(game_root, baseline, harvest_filter=None, kept_keys=None):
     return unclean, verify, kept_rows
 
 
-def move_collision_safe(src, dst, conflict_root, rel):
-    """Move without clobbering; returns 'moved', 'samefile', or 'conflict'."""
-    from .restore_engine import move_path
+def move_to_overwrite(src, dst):
+    """Move into overwrite/, replacing an existing file; returns 'moved' or 'samefile'."""
+    from .restore_engine import make_writable, move_path
 
     src = Path(src)
     dst = Path(dst)
-    if not long_exists(dst):
-        move_path(src, dst)
-        return "moved"
     if is_same_file(src, dst):
         return "samefile"
-    conflict = Path(conflict_root) / rel
-    conflict.parent.mkdir(parents=True, exist_ok=True)
-    move_path(src, conflict)
-    return "conflict"
+    if long_is_file(dst):
+        make_writable(dst)
+    move_path(src, dst)
+    return "moved"
 
 
 def prune_empty_dirs(game_root, candidate_dirs, baseline_dirs) -> int:

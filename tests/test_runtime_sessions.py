@@ -70,19 +70,17 @@ class RuntimeSessionTests(unittest.TestCase):
         last = json.loads((self.f.state / "last_sweep.json").read_text(encoding="utf-8"))
         self.assertFalse(last["relinkAfterCapture"])
 
-    def test_sweep_collision_preserves_both_files(self):
+    def test_sweep_collision_overwrites_existing_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         existing = self.f.overwrite / "r6/config/collide.json"
         self.f.write(existing, "existing")
         self.f.write_game("r6/config/collide.json", "incoming")
         result = engine.sweep_runtime_files()
-        self.assertIn("r6/config/collide.json", result["conflicts"])
-        self.assertEqual(existing.read_text(encoding="utf-8"), "existing")
-        self.assertFalse((self.f.game / "r6/config/collide.json").exists())
-        recovered = list((self.f.state / "reports").glob("overwrite-conflicts-*/r6/config/collide.json"))
-        self.assertTrue(recovered)
-        self.assertEqual(recovered[0].read_text(encoding="utf-8"), "incoming")
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(existing.read_text(encoding="utf-8"), "incoming")
+        self.assertEqual((self.f.game / "r6/config/collide.json").read_text(encoding="utf-8"), "incoming")
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
 
     def test_enabled_mod_collision_not_moved_to_overwrite(self):
         engine = self.f.engine()

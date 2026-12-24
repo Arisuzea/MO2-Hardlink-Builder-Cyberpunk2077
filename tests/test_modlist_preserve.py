@@ -1,5 +1,6 @@
 """Archive modlist.txt preservation and source precedence tests."""
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -80,6 +81,22 @@ class ModlistPreserveTests(unittest.TestCase):
         recovered = list((self.f.state / "reports").glob("recovery-*/overwrite-modlist.txt"))
         self.assertTrue(recovered)
         self.assertEqual(recovered[0].read_text(encoding="utf-8"), "old overwrite list")
+
+    def test_restore_modified_modlist_overwrites_existing_overwrite(self):
+        engine = self._with_custom()
+        engine.deploy()
+        target = self.f.game / "archive/pc/mod/modlist.txt"
+        ow = self.f.overwrite / "archive/pc/mod/modlist.txt"
+        ow.write_bytes(b"old overwrite")
+        tmp = target.with_name("atomic.tmp")
+        tmp.write_bytes(b"runtime list")
+        os.replace(tmp, target)
+        result = engine.restore()
+        self.assertEqual(result["generated_saved"], 1)
+        self.assertEqual(result["overwrite_conflicts"], [])
+        self.assertEqual(ow.read_bytes(), b"runtime list")
+        self.assertFalse(target.exists())
+        self.assertFalse(list((self.f.state / "reports").glob("overwrite-conflicts-*")))
 
     def test_overwrite_source_is_authoritative_when_no_mod_ships_modlist(self):
         engine = self.f.engine()

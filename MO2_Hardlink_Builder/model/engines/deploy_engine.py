@@ -32,7 +32,7 @@ from .baseline import (
     is_protected_key,
     load_baseline,
     load_kept_keys,
-    move_collision_safe,
+    move_to_overwrite,
     prune_empty_dirs,
     scan_game_tree,
     scan_unclean_tree,
@@ -1583,11 +1583,7 @@ class DeploymentEngine:
                 result["runtimeDeleted"] = result.get("runtimeDeleted", 0) + 1
                 result["removes"] += 1
                 return
-            recovery_root = state_dir / "reports" / f"runtime-removed-{stamp}"
-            action = move_collision_safe(game, self.overwrite_dir / rel, recovery_root, rel)
-            if action == "conflict":
-                result["conflicts"].append(key)
-                return
+            action = move_to_overwrite(game, self.overwrite_dir / rel)
             if action == "samefile" and not remove_redundant_game_link(game, self.overwrite_dir / rel):
                 result["conflicts"].append(key)
                 return
@@ -1864,11 +1860,7 @@ class DeploymentEngine:
                             if link_method_for_key(key) == "copy":
                                 if extra and extra.get("runtime_modified"):
                                     ow_dest = self.overwrite_dir / old.get("preferredPath", key)
-                                    recovery_root = self.state_dir / "reports" / f"runtime-removed-{stamp}"
-                                    action = move_collision_safe(target, ow_dest, recovery_root, old.get("preferredPath", key))
-                                    if action == "conflict":
-                                        result["conflicts"].append(key)
-                                        continue
+                                    move_to_overwrite(target, ow_dest)
                                 else:
                                     remove_file(target)
                                 removed_targets.append(target)
@@ -2208,8 +2200,6 @@ class DeploymentEngine:
             entries = manifest.setdefault("entries", {})
             backups = manifest.setdefault("backups", {})
             baseline_keys = set((baseline or {}).get("files") or {})
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            conflict_root = self.state_dir / "reports" / f"overwrite-conflicts-{stamp}"
             changed = False
             for key, info in list(entries.items()):
                 if info.get("method") != "copy" or not self._is_overwrite_owned(info):
@@ -2267,7 +2257,7 @@ class DeploymentEngine:
                     continue
                 result["capturedKeys"].append(key)
                 try:
-                    action = self._retry_io(lambda: move_collision_safe(src, dst, conflict_root, rel))
+                    action = self._retry_io(lambda: move_to_overwrite(src, dst))
                     if action == "samefile":
                         dst_st = os.stat(ensure_long_path(dst))
                         item = {
@@ -2283,11 +2273,6 @@ class DeploymentEngine:
                         )
                         entries[key] = item
                         result["samefile"].append(key)
-                        changed = True
-                        continue
-                    if action == "conflict":
-                        result["conflicts"].append(key)
-                        remember_parent(src)
                         changed = True
                         continue
                     dst_st = os.stat(ensure_long_path(dst))
