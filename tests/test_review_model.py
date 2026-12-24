@@ -40,16 +40,13 @@ def synthetic_rows(total=600):
 
 
 class ReviewTableModelTests(unittest.TestCase):
-    def test_500_plus_rows_filter_sort_and_collapsed_logs(self):
+    def test_500_plus_rows_filter_sort_and_searches(self):
         data = ReviewTableData(synthetic_rows(600))
         self.assertEqual(data.row_count(), 600)
-        self.assertEqual(data.column_count(), len(COLUMNS))
+        self.assertEqual(data.column_count(), 5)
         self.assertEqual(data.header(0), "File")
         visible = data.filtered_indices()
-        self.assertEqual(len(visible), 500)
-        self.assertFalse(any(data.row_for_index(i)["domain"] == "Logs & Ephemeral" for i in visible))
-        shown_logs = data.filtered_indices(show_logs=True)
-        self.assertEqual(len(shown_logs), 600)
+        self.assertEqual(len(visible), 600)
         searched = data.filtered_indices(search="new2.json")
         self.assertTrue(searched)
         self.assertTrue(all("new2.json" in data.cell(i, 0) for i in searched))
@@ -60,7 +57,10 @@ class ReviewTableModelTests(unittest.TestCase):
 
     def test_bulk_scope_and_defaults(self):
         data = ReviewTableData(synthetic_rows(30))
-        visible = data.filtered_indices()
+        visible = [
+            i for i in range(data.row_count())
+            if data.row_for_index(i)["status"] != "ephemeral"
+        ]
         changed = data.apply_bulk(visible[:5], "overwrite")
         self.assertEqual(changed, 3)
         self.assertEqual(data.apply_bulk(visible[:5], "ignore"), 1)
@@ -69,7 +69,6 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertEqual(data.scope_indices("selected", selected=[1, 2, 99]), [1, 2])
         self.assertEqual(data.scope_indices("visible", visible=visible), visible)
         self.assertEqual(len(data.scope_indices("all")), 30)
-        # New unmanaged defaults to Move to Overwrite, logs to Ignore.
         fresh = ReviewTableData(synthetic_rows(30))
         new_index = next(i for i in range(30) if fresh.row_for_index(i)["status"] == "new_unmanaged")
         self.assertEqual(fresh.action_label(fresh.row_for_index(new_index)), "Move to Overwrite")
@@ -88,9 +87,9 @@ class ReviewTableModelTests(unittest.TestCase):
              "status": "pending_mod_collision", "mod": "ModA", "blocked": True},
         ])
         self.assertFalse(blocked.apply_enabled)
-        self.assertEqual(blocked.cell(0, 5), "Blocked")
+        self.assertEqual(blocked.cell(0, 2), "Blocked")
 
-    def test_consequence_and_tooltip_are_populated(self):
+    def test_tooltip_is_one_plain_sentence_and_no_consequence_column(self):
         data = ReviewTableData([
             {"key": "r6/config/a.ini", "path": "r6/config/a.ini", "status": "runtime_modified",
              "method": "copy", "mutableRule": "config_state"},
@@ -99,14 +98,59 @@ class ReviewTableModelTests(unittest.TestCase):
              "status": "runtime_modified", "method": "copy", "legacyKeepMapped": True,
              "ruleDefaultAction": "overwrite"},
         ])
-        self.assertIn("Overwrite staging", data.cell(0, 6))
-        self.assertIn("Capture to overwrite", data.cell(1, 6))
-        self.assertIn("(legacy rule)", data.cell(2, 6))
+        self.assertEqual(data.column_count(), 5)
+        self.assertEqual(data.cell(0, 4), "Overwrite")
+        self.assertIn("r6/config/a.ini is runtime modified", data.tooltip(0))
+        self.assertTrue(data.tooltip(0).endswith("."))
+        self.assertNotIn("What happened:", data.tooltip(0))
         detail = data.consequence_detail(data.row_for_index(2))
         self.assertIn("Legacy rule:", detail)
         self.assertIn("Keep Deleted -> Overwrite (modified)", detail)
-        self.assertIn("What happened:", data.tooltip(0))
-        self.assertIn("NEW · untracked", data.cell(1, 4))
+        self.assertIn("capture to overwrite", data.tooltip(1).lower())
+
+    def test_cleanup_kept_rows_default_keep_filter_and_delete_is_never_default(self):
+        from controller.review_state import choices_for, default_action, initial_default
+
+        rows = [
+            {"key": "r6/a.bin", "path": "r6/a.bin", "status": "kept", "size": 3},
+            {"key": "r6/b.bin", "path": "r6/b.bin", "status": "unclean", "size": 10},
+            {"key": "r6/c.bin", "path": "r6/c.bin", "status": "verify", "size": 1},
+        ]
+        data = ReviewTableData(rows, mode="cleanup")
+        self.assertEqual(data.cell(0, 2), "Kept")
+        self.assertEqual(data.cell(1, 2), "Unclean")
+        self.assertEqual(data.cell(2, 2), "Verify game files")
+        self.assertEqual(data.cell(2, 4), "Info")
+        self.assertEqual(data.action(data.rows[0]), "keep")
+        self.assertEqual(data.action_label(data.rows[0]), "Keep")
+        self.assertEqual(data.action(data.rows[1]), "move")
+        self.assertEqual(data.action_label(data.rows[1]), "Move to Overwrite")
+        self.assertEqual(choices_for(data.rows[0], "cleanup"), ("keep", "move", "delete"))
+        self.assertEqual(choices_for(data.rows[2], "cleanup"), ())
+        self.assertEqual(data.filtered_indices(states={"Kept"}), [0])
+        self.assertEqual(data.filtered_indices(states={"To fix"}), [1])
+        self.assertIn("Plan: 1 move to overwrite, 1 keep, 0 delete, 0 blocked.", data.footer_text())
+        for mode in ("redeploy", "restore", "cleanup"):
+            for row in rows:
+                self.assertNotEqual(default_action(row, mode), "delete")
+                self.assertNotEqual(initial_default(row, mode), "delete")
+                self.assertEqual(default_action(row, mode), default_action(row, mode))
+
+    def test_cleanup_bulk_delete_kept_and_move(self):
+        data = ReviewTableData([
+            {"key": "r6/a.bin", "path": "r6/a.bin", "status": "kept"},
+            {"key": "r6/b.bin", "path": "r6/b.bin", "status": "unclean"},
+        ], mode="cleanup")
+        self.assertEqual(data.apply_bulk([0], "keep"), 1)
+        self.assertEqual(data.action(data.rows[0]), "keep")
+        self.assertEqual(data.apply_bulk([0], "move"), 1)
+        self.assertEqual(data.action(data.rows[0]), "move")
+        self.assertEqual(data.apply_bulk([0], "delete"), 1)
+        self.assertEqual(data.action(data.rows[0]), "delete")
+        self.assertEqual(data.apply_bulk([1], "keep"), 1)
+        self.assertEqual(data.action(data.rows[1]), "keep")
+        self.assertEqual(data.apply_bulk([1], "delete"), 1)
+        self.assertEqual(data.action(data.rows[1]), "delete")
 
     def test_deleted_runtime_rows_default_to_reuse_not_keep(self):
         row = {"key": "r6/x.ini", "path": "r6/x.ini", "status": "deleted_runtime",
@@ -135,20 +179,24 @@ class ReviewTableModelTests(unittest.TestCase):
         data = ReviewTableData([{"key": "a", "path": "r6/a.ini", "status": "runtime_modified"}])
         self.assertEqual(data.scope_indices(DEFAULT_BULK_SCOPE, selected=[0], visible=[]), [0])
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
-        self.assertIn("self.scope_combo.setCurrentIndex(max(0, self.scope_combo.findData(DEFAULT_BULK_SCOPE)))", source)
+        self.assertIn("def _selected_source_rows", source)
+        self.assertIn("self.data.apply_bulk(rows, action)", source)
+        self.assertNotIn("self.scope_combo", source)
 
     def test_filter_chip_labels_escape_ampersands(self):
         from controller.domains import DOMAINS, LOGS_EPHEMERAL
-        from controller.review_model import chip_label
+        from controller.review_model import STATE_CHIPS, chip_label
 
         self.assertEqual(chip_label(LOGS_EPHEMERAL), "Logs && Ephemeral")
         for domain in DOMAINS:
             self.assertNotIn(" & ", chip_label(domain))
             if "&" in domain:
                 self.assertIn("&&", chip_label(domain))
+        self.assertIn("Kept", STATE_CHIPS)
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
-        self.assertIn("chip.setText(chip_label(domain))", source)
-        self.assertIn("chip.setText(chip_label(state_name))", source)
+        self.assertIn("for name in STATE_CHIPS:", source)
+        self.assertIn("chip.setText(str(name))", source)
+        self.assertNotIn("chip.setText(chip_label(domain))", source)
 
     def test_overview_backup_and_nlink_fields(self):
         from controller.review_model import overview_fields
@@ -166,13 +214,54 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("Deploy nlink: 2", tooltip)
         self.assertIn("Live nlink: 0 (missing)", tooltip)
 
+    def test_ui_dialogs_exports_every_symbol_imported_by_integration(self):
+        import ast
+
+        integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
+        dialogs = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        imported = set()
+        for node in ast.parse(integration).body:
+            if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("ui_dialogs"):
+                imported.update(alias.name for alias in node.names)
+        defined = {
+            node.name
+            for node in ast.parse(dialogs).body
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self.assertTrue(
+            {"ExternalRulesDialog", "HarvestFilterDialog", "TextReportDialog", "standard_icon"}
+            <= imported
+        )
+        self.assertEqual(imported - defined, set())
+        self.assertIn("self.text_view.setPlainText(str(text))", dialogs)
+        for class_name, save_call in (
+            ("ExternalRulesDialog", "save_rules(self.rules_path"),
+            ("HarvestFilterDialog", "self.filter_path.write_text"),
+        ):
+            cls = next(
+                node for node in ast.parse(dialogs).body
+                if isinstance(node, ast.ClassDef) and node.name == class_name
+            )
+            methods = {node.name for node in cls.body if isinstance(node, ast.FunctionDef)}
+            self.assertTrue({"__init__", "_save"} <= methods)
+            self.assertIn(save_call, dialogs)
+
     def test_review_dialog_contract_source(self):
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
-        self.assertIn('setWindowTitle("External Changes Review")', source)
+        self.assertIn("class ReviewDialog(QDialog):", source)
+        self.assertIn("class DiffDialog(QDialog):", source)
         self.assertIn("setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)", source)
-        self.assertIn("setTextElideMode(ELIDE_MIDDLE)", source)
-        self.assertIn("drawComplexControl(CC_ComboBox", source)
-        self.assertIn("PE_IndicatorArrowDown", source)
+        self.assertIn("setAlternatingRowColors(True)", source)
+        self.assertIn("self.mode == \"cleanup\"", source)
+        self.assertIn("(\"Keep\", \"keep\", False)", source)
+        self.assertIn("(\"Move to Overwrite\", \"move\", False)", source)
+        self.assertIn("(\"Delete...\", \"delete\", True)", source)
+        self.assertIn("self.setStyleSheet(", source)
+        self.assertIn("palette = self.palette()", source)
+        self.assertNotIn("QFormLayout", source.split("class ReviewDialog(QDialog):")[1].split("class FormattedDialog(QDialog):")[0])
+        self.assertNotIn("QSplitter", source.split("class ReviewDialog(QDialog):")[1].split("class FormattedDialog(QDialog):")[0])
+        for legacy in ("Consequence", "Proof", "Domain", "scope_combo"):
+            self.assertNotIn(legacy, source)
 
 
 if __name__ == "__main__":

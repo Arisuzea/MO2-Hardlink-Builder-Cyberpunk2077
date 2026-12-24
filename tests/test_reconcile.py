@@ -273,7 +273,7 @@ class ReconcileTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), before[rel][1])
 
     def test_byte_identical_baseline_hardlink_collision_stays_skipped_and_survives_restore(self):
-        rel = "archive/pc/mod/vanilla.bin"
+        rel = "r6/config/vanilla.bin"
         text = "vanilla-bytes"
         self.f.write_game(rel, text)
         self.f.write_mod("ModA", rel, text)
@@ -353,12 +353,20 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(engine.status()["state"], "Deployed")
 
     def test_restore_refuses_backup_less_baseline_entries_copy_and_hardlink(self):
-        self.f.write_game("archive/pc/mod/keep.bin", "keep")
         engine = self.f.engine()
         engine.deploy()
+        self.f.write_game("archive/pc/mod/keep.bin", "keep")
+        baseline_path = self.f.state / "clean_baseline.json"
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        keep_target = self.f.game / "archive/pc/mod/keep.bin"
+        keep_stat = keep_target.stat()
+        baseline["files"]["archive/pc/mod/keep.bin"] = {
+            "size": keep_stat.st_size, "mtimeNs": keep_stat.st_mtime_ns,
+        }
+        baseline["dirs"] = sorted(set(baseline["dirs"]) | {"archive/", "archive/pc/", "archive/pc/mod/"})
+        baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
         manifest = engine.read_manifest()
         exe_target = self.f.game / "bin/x64/Cyberpunk2077.exe"
-        keep_target = self.f.game / "archive/pc/mod/keep.bin"
         keys = {
             "bin/x64/cyberpunk2077.exe": ("copy", exe_target),
             "archive/pc/mod/keep.bin": ("hardlink", keep_target),

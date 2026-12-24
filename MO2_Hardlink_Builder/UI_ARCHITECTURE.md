@@ -2,10 +2,12 @@
 
 ## Surfaces
 
-- `ui_integration.py` attaches to MO2's main window. The primary control is a native `QToolButton` added to the main `QToolBar` (`toolBar`) before `actionSettings`. It uses native toolbutton popup mode, native icon sizing, and native menu widgets. A second native `Redeploy` `QToolButton` sits beside it. No standalone dashboard window and no custom colors or stylesheets.
-- The same button carries the state-aware primary action and a `QMenu` dropdown. Clean shows `Deploy`; Deployed, Dirty, and Interrupted show `Restore` with a warning icon for Dirty or Interrupted; Error shows `Inspect Report`.
+- `ui_integration.py` attaches to MO2's main window. The primary control is a native `QToolButton` added to the main `QToolBar` (`toolBar`) before `actionSettings`. It uses native toolbutton popup mode, native icon sizing, and native menu widgets. A second native `Redeploy` `QToolButton` sits beside it. No standalone dashboard window and no hardcoded colors; any stylesheet must use `palette()` colors (and theme roles) so MO2 light and dark themes keep working.
+- The same button carries the state-aware primary action and a `QMenu` dropdown. Clean shows `Deploy`; Deployed, Dirty, and Interrupted show `Restore` with a warning icon for Dirty or Interrupted; Error shows `Inspect Report`. The dropdown includes `Refresh Clean Baseline...` and `Clean-up Baseline...`; both are enabled only in Clean state.
 - A permanent `QLabel` on MO2's existing `QStatusBar` shows `Hardlink: Clean`, `Hardlink: Deployed (N files)`, `Hardlink: Dirty`, `Hardlink: Interrupted`, `Hardlink: Working`, or `Hardlink: Error`. Pending modlist changes replace the text with `Hardlink: N changes pending - Redeploy`.
-- Dialogs are native `QDialog` instances built only from `QFormLayout`, `QLabel`, `QPushButton`, `QPlainTextEdit`, `QProgressDialog`, and `QMessageBox`. Preview and result dialogs share one formatter with aligned key-value rows and a secondary `Show Details` section.
+- Dialogs are native `QDialog` instances built from layouts, labels, buttons, text editors, progress dialogs, and message boxes. Preview and result dialogs share one formatter with aligned key-value rows and a secondary `Show Details` section.
+- Redeploy, Restore, and Clean-up Baseline share one large resizable table window (`ReviewDialog`): title and status line, warning banner when needed, status filter chips plus search, a sortable `QTableView` with `File`, `Mod`, `Status`, `Size`, and `Action` columns, bulk buttons that act only on selected rows, footer summary counts, `Cancel`, and the confirm button. It has no side detail panel; double-clicking a row opens the diff. Window geometry and header widths persist per profile via `QSettings`. Stylesheet colors come from the widget `palette()` so MO2 themes still apply.
+- Kept files appear in the shared table with status `Kept`, have a `Kept` filter chip, can be moved or deleted as explicit choices, and default to `Keep`. Delete is never a default action in any mode; it is reachable only by choosing it in the row editor or through a `Delete...` bulk button that asks for confirmation, and Clean-up apply confirms if any row would be deleted. Clean-up rows with status `Unclean` default to `Move to Overwrite`; `Verify game files` rows are report-only.
 
 ## Fallback Path
 
@@ -16,7 +18,7 @@
 
 ## Threading and Progress
 
-- Preview scans, manifest loads, Deploy, Restore, and Redeploy run in `OperationWorker(QThread)`. Only that worker touches the engine and filesystem mutation APIs.
+- Preview scans, manifest loads, Deploy, Restore, Redeploy, and Clean-up Baseline run in `OperationWorker(QThread)`. Only that worker touches the engine and filesystem mutation APIs.
 - `OperationProgress` owns a native `QProgressDialog` with its cancel button removed, blocks window close and Esc while the worker runs, and polls a read-only progress tracker every 150 ms on the UI thread.
 - `DeployProgressTracker` watches the planned backup files, hardlink targets, generated modlist target, snapshot file, and state file to drive phase names and the determinate `x / y files` count.
 - `RestoreProgressTracker` watches deployed targets disappearing, generated files disappearing, backup targets reappearing, and the final Restore state to switch from removal to cleanup.
@@ -31,7 +33,9 @@
 | `ui_integration.py` | Main-window controller, toolbar/menu/status attachment, action flow |
 | `fallback_tools.py` | Conditional `IPluginTool` fallback entries |
 | `controller/ui_format.py` | Pure formatting and report payload construction |
-| `controller/ui_dialogs.py` | Native preview, result, report, and filter dialogs |
+| `controller/ui_dialogs.py` | Shared table review window, diff viewer, result, report, and filter dialogs |
+| `controller/review_model.py` | Shared review table model, columns, chips, status labels, and tooltips |
+| `controller/review_state.py` | Shared row choices, defaults, and resolution state (Delete never default) |
 | `controller/ui_progress.py` | Worker thread and `QProgressDialog` wrapper |
 | `controller/ui_progress_trackers.py` | Read-only phase and progress polling |
 | `model/engines/scanner.py` | Profile scan and shared mod-to-target path mapping |

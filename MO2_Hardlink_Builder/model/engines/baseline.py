@@ -10,6 +10,7 @@ from ..state import atomic_write_json, now_iso, read_json
 from .path_utils import ensure_long_path, is_same_file, long_exists, long_is_dir, normalize_key
 
 BASELINE_FILE = "clean_baseline.json"
+KEPT_FILE = "kept_files.json"
 SCHEMA_VERSION = 2
 DEFAULT_GAME_EXE = "bin/x64/Cyberpunk2077.exe"
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
@@ -18,6 +19,21 @@ PROTECTED_RULES = (
     "archive/pc/content/",
     "r6/cache/",
 )
+# Locations that never exist in a vanilla Cyberpunk 2077 install.
+MOD_ONLY_PREFIXES = (
+    "archive/pc/mod/",
+    "mods/",
+    "red4ext/",
+    "r6/scripts/",
+    "r6/tweaks/",
+    "bin/x64/plugins/",
+)
+MOD_ONLY_FILES = (
+    "bin/x64/version.dll",
+    "bin/x64/winmm.dll",
+)
+# Created by the game/REDmod in an otherwise empty mods folder.
+GAME_PROVIDED_FILES = ("mods/.stub",)
 _VERSION_API = None
 
 
@@ -117,7 +133,40 @@ def is_link_or_junction(path) -> bool:
     return False
 
 
-def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes=None):
+def is_protected_key(key) -> bool:
+    key = normalize_key(key)
+    return any(key.startswith(rule) if rule.endswith("/") else key == rule for rule in PROTECTED_RULES)
+
+
+def is_game_provided_key(key) -> bool:
+    return normalize_key(key) in GAME_PROVIDED_FILES
+
+
+def is_mod_only_key(key) -> bool:
+    key = normalize_key(key)
+    if key in GAME_PROVIDED_FILES:
+        return False
+    if key in MOD_ONLY_FILES:
+        return True
+    return any(key == prefix.rstrip("/") or key.startswith(prefix) for prefix in MOD_ONLY_PREFIXES)
+
+
+def load_kept_keys(state_dir) -> set:
+    try:
+        data = read_json(Path(state_dir) / KEPT_FILE, default=None)
+    except (OSError, ValueError):
+        return set()
+    keys = data.get("files") if isinstance(data, dict) else data
+    if not isinstance(keys, list):
+        return set()
+    return {normalize_key(key) for key in keys if isinstance(key, str) and key}
+
+
+def write_kept_keys(state_dir, keys) -> None:
+    atomic_write_json(Path(state_dir) / KEPT_FILE, {"files": sorted(set(keys))})
+
+
+def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes=None, exclude_keys=None):
     from .harvest_filter import FILTER_VERSION
 
     game_root = Path(game_root)
@@ -125,6 +174,7 @@ def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes
     dirs = set()
     skipped_linked = []
     inodes = set(mod_inodes or ())
+    excluded = {normalize_key(key) for key in (exclude_keys or ())}
     for root, dir_names, file_names in os.walk(str(game_root), followlinks=False):
         kept = []
         for dir_name in dir_names:
@@ -133,7 +183,9 @@ def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes
                 continue
             kept.append(dir_name)
             rel = full.relative_to(game_root).as_posix()
-            dirs.add(normalize_key(rel) + "/")
+            dir_key = normalize_key(rel)
+            if not is_mod_only_key(dir_key):
+                dirs.add(dir_key + "/")
         dir_names[:] = kept
         for file_name in file_names:
             full = Path(root) / file_name
@@ -141,7 +193,12 @@ def capture_baseline(game_root, game_executable, harvest_filter=None, mod_inodes
                 continue
             rel = full.relative_to(game_root).as_posix()
             key = normalize_key(rel)
-            if harvest_filter is not None and harvest_filter.is_path_excluded(key):
+            if (
+                key in excluded
+                or is_game_provided_key(key)
+                or is_mod_only_key(key)
+                or (harvest_filter is not None and harvest_filter.is_path_excluded(key))
+            ):
                 continue
             try:
                 st = os.stat(ensure_long_path(full))
@@ -225,10 +282,11 @@ def manifest_tracked_keys(manifest) -> set:
     return tracked
 
 
-def scan_game_tree(game_root, baseline, manifest, harvest_filter=None, noise_out=None):
+def scan_game_tree(game_root, baseline, manifest, harvest_filter=None, noise_out=None, kept_keys=None):
     """Return (untracked [(rel, key)], all_dirs) skipping links/junctions and noise."""
     game_root = Path(game_root)
     known = set((baseline or {}).get("files") or {}) | manifest_tracked_keys(manifest)
+    known |= {normalize_key(key) for key in (kept_keys or ())}
     untracked = []
     all_dirs = []
     for root, dir_names, file_names in os.walk(str(game_root), followlinks=False):
@@ -246,6 +304,8 @@ def scan_game_tree(game_root, baseline, manifest, harvest_filter=None, noise_out
                 continue
             rel = full.relative_to(game_root).as_posix()
             key = normalize_key(rel)
+            if is_game_provided_key(key):
+                continue
             if harvest_filter is not None and harvest_filter.is_path_excluded(key):
                 if noise_out is not None and key not in known:
                     noise_out.append((rel, key))
@@ -256,6 +316,83 @@ def scan_game_tree(game_root, baseline, manifest, harvest_filter=None, noise_out
     if noise_out is not None:
         noise_out.sort(key=lambda item: item[1])
     return untracked, all_dirs
+
+
+def scan_unclean_tree(game_root, baseline, harvest_filter=None, kept_keys=None):
+    """Classify game-root files for a Clean state (read-only).
+
+    Returns (unclean, verify, kept). An unclean row is a file absent from the
+    baseline or sitting in a mod-only location (even when the baseline lists
+    it). Kept rows are remembered files left in place. Verify rows are
+    report-only: changed, missing, or protected paths. Noise is ignored
+    outside mod-only locations; a missing baseline skips check (a) and reports
+    nothing as verify.
+    """
+    game_root = Path(game_root)
+    kept = {normalize_key(key) for key in (kept_keys or ())}
+    found = {}
+    for root, dir_names, file_names in os.walk(str(game_root), followlinks=False):
+        dir_names[:] = [name for name in dir_names if not is_link_or_junction(Path(root) / name)]
+        for file_name in file_names:
+            full = Path(root) / file_name
+            if is_link_or_junction(full):
+                continue
+            try:
+                st = os.stat(ensure_long_path(full))
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = full.relative_to(game_root).as_posix()
+            found[normalize_key(rel)] = (rel, int(st.st_size), int(st.st_mtime_ns))
+    known = baseline.get("files") if isinstance(baseline, dict) and isinstance(baseline.get("files"), dict) else None
+    unclean = []
+    verify = []
+    kept_rows = []
+    for key in sorted(found):
+        rel, size, mtime_ns = found[key]
+        if is_game_provided_key(key):
+            continue
+        mod_only = is_mod_only_key(key)
+        protected = is_protected_key(key)
+        record = known.get(key) if known is not None else None
+        in_baseline = isinstance(record, dict)
+        if key in kept and not protected:
+            kept_rows.append({
+                "key": key, "path": rel, "size": size, "reason": "kept",
+                "modOnly": mod_only, "inBaseline": in_baseline,
+            })
+            continue
+        if mod_only and not protected:
+            unclean.append({
+                "key": key, "path": rel, "size": size, "reason": "modOnly",
+                "modOnly": True, "inBaseline": in_baseline,
+            })
+            continue
+        if known is None:
+            continue
+        if in_baseline:
+            changed = ("size" in record and size != int(record.get("size", -1))) or (
+                "mtimeNs" in record and mtime_ns != int(record.get("mtimeNs", -1)))
+            if changed:
+                verify.append({"key": key, "path": rel, "size": size, "reason": "changed"})
+            continue
+        if protected:
+            verify.append({"key": key, "path": rel, "size": size, "reason": "protected"})
+            continue
+        if harvest_filter is not None and harvest_filter.is_path_excluded(key):
+            continue
+        unclean.append({
+            "key": key, "path": rel, "size": size, "reason": "untracked",
+            "modOnly": False, "inBaseline": False,
+        })
+    if known is not None:
+        for key in sorted(known):
+            if key in found or key in kept or is_mod_only_key(key):
+                continue
+            verify.append({"key": key, "path": key, "size": None, "reason": "missing"})
+    verify.sort(key=lambda row: row["key"])
+    return unclean, verify, kept_rows
 
 
 def move_collision_safe(src, dst, conflict_root, rel):

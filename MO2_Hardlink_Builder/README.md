@@ -40,11 +40,21 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   and applies only Add, Replace, Repair, and Remove operations. In-place
   hardlink edits are a no-op; atomic saves that broke a hardlink are repaired.
 - Dropdown menu: `Redeploy Changed Files`, `Refresh Clean Baseline...`,
-  `Dry Run Preview`, `Open State Folder`, `Open Game Root`,
-  `Harvest Filter...`, `Last Operation Report...`, and `Launch Directly`.
+  `Clean-up Baseline...`, `Dry Run Preview`, `Open State Folder`,
+  `Open Game Root`, `Harvest Filter...`, `Last Operation Report...`, and
+  `Launch Directly`.
+- `Clean-up Baseline...` is enabled in Clean state. It opens the shared table
+  window in cleanup mode: `Unclean` rows default to `Move to Overwrite`, `Kept`
+  rows show status `Kept` and default to `Keep`, `Verify game files` rows are
+  report-only, and `Delete...` requires confirmation. Kept rows can be
+  filtered, moved, or explicitly deleted.
+- Redeploy, Restore, and Clean-up Baseline share one large resizable table
+  window (`File`, `Mod`, `Status`, `Size`, `Action`) with status filter chips,
+  search, selected-row bulk buttons, and double-click diff. `Delete` is never
+  a default action in any mode.
 - Preview and result dialogs use aligned key-value rows, have a secondary
   `Show Details` section, and never display raw dictionaries or JSON.
-- Deploy and Restore reports are saved to `<state>/reports/last-operation.json`
+- Operation reports are saved to `<state>/reports/last-operation.json`
   (raw for debugging) and `last-operation.txt` (formatted for the report dialog).
 
 ## Phase 1 Behavior
@@ -59,6 +69,23 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
 - A manifest without a baseline never auto-snapshots; the inline status warns
   `Baseline missing - Restore, then Refresh Baseline`. `Refresh Clean Baseline...`
   is blocked while deployed and writes atomically when the state is Clean.
+- While the state is Clean, game files are checked against the baseline. Files
+  absent from `clean_baseline.json`, or sitting in mod-only locations
+  (`archive/pc/mod/`, `mods/`, `red4ext/`, `r6/scripts/`, `r6/tweaks/`,
+  `bin/x64/plugins/`, `bin/x64/version.dll`, `bin/x64/winmm.dll`), are unclean
+  and block Deploy. Before the first automatic baseline capture only the
+  mod-only check runs. `mods/.stub` is game-provided and exempt. Changed or
+  missing vanilla files are report-only (`Verify game files`), a stale baseline
+  disables cleanup, and harvest-filter noise is ignored outside mod-only
+  locations. `cleanup(actions)` moves unclean files to `overwrite/`, deletes
+  them to `reports/cleanup-<stamp>/deleted/`, or keeps them. Kept files are
+  remembered in `kept_files.json`, listed as Kept, stay in place, no longer
+  block Deploy, and are excluded from the baseline (and dropped if an old
+  baseline listed them). Overwrite collisions save the replaced file under
+  `reports/cleanup-<stamp>/replaced/`, identical copies remove the game copy,
+  and cleaned paths are dropped from the baseline with empty non-vanilla
+  folders pruned. `refresh_baseline` refuses while mod-only locations contain
+  anything except kept files and `mods/.stub`.
 - Restore sweeps `current_game_files - clean_baseline - deploy_manifest` into
   `overwrite/` with collision safety: existing different files are kept and
   the incoming file is moved under `reports/overwrite-conflicts-<stamp>/`;
