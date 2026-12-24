@@ -87,6 +87,15 @@ def _stat_sig(path):
         return None
 
 
+def _ignored_unmanaged_match(manifest, key, sig):
+    record = (manifest.get("ignoredUnmanaged") or {}).get(key)
+    return (
+        isinstance(record, dict)
+        and sig is not None
+        and (record.get("size"), record.get("mtimeNs")) == sig
+    )
+
+
 def _within(path, parent) -> bool:
     try:
         Path(path).resolve().relative_to(Path(parent).resolve())
@@ -1018,6 +1027,8 @@ class DeploymentEngine:
             except OSError:
                 size = mtime_ns = st_ino = st_dev = st_nlink = None
             pending = key in enabled_keys
+            if not pending and _ignored_unmanaged_match(manifest, key, (size, mtime_ns)):
+                continue
             mod_name = enabled_keys.get(key, "Unmanaged")
             rows.append({
                 "key": key,
@@ -1034,6 +1045,7 @@ class DeploymentEngine:
                 "method": link_method_for_key(key),
                 "mutableRule": classify_mutable(key),
                 "baseline": False,
+                "protected": is_protected_key(key),
                 "backup": "missing",
                 "st_ino": st_ino,
                 "st_dev": st_dev,
@@ -1665,6 +1677,36 @@ class DeploymentEngine:
                     f"Unresolved external changes: {len(unresolved)} file(s) require an explicit choice."
                 )
 
+            scope = plan["scope"]
+            unmanaged_rows = [
+                row for row in self.unmanaged_preview()
+                if scope is None or row["key"] in scope
+            ]
+            blocked_unmanaged = [
+                row["key"] for row in unmanaged_rows
+                if row.get("status") == "pending_mod_collision" or row.get("blocked")
+            ]
+            if blocked_unmanaged:
+                raise RuntimeError(
+                    "Redeploy blocked: enabled mod owns unmanaged file(s): "
+                    + ", ".join(blocked_unmanaged)
+                )
+            unmanaged_unresolved = []
+            for row in unmanaged_rows:
+                key = row["key"]
+                choice = resolved.get(key)
+                if row.get("protected") and choice not in (None, "ignore"):
+                    raise RuntimeError(f"Refusing to modify protected game path: {key}")
+                allowed = ("ignore",) if row.get("protected") else ("move_overwrite", "ignore", "delete")
+                if choice not in allowed:
+                    unmanaged_unresolved.append(key)
+                    continue
+                effective[key] = choice
+            if unmanaged_unresolved:
+                raise RuntimeError(
+                    f"Unresolved unmanaged files: {len(unmanaged_unresolved)} file(s) require an explicit choice."
+                )
+
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             result = {
                 "state": "Deployed", "adds": 0, "replaces": 0, "repairs": 0,
@@ -1673,6 +1715,8 @@ class DeploymentEngine:
                 "runtimeOverwrites": 0, "runtimeReused": 0, "runtimeKept": 0,
                 "runtimeKeepMapped": 0, "runtimeBackups": 0, "runtimeDeleted": 0,
                 "runtimeReplaced": 0, "runtimeMovedToOverwrite": 0,
+                "unmanagedMoved": 0, "unmanagedDeleted": 0, "unmanagedIgnored": 0,
+                "unmanagedFailures": [],
                 "mappedKeys": [], "reflagged": [],
                 "deletedFallbackWarnings": [],
                 "skippedIdentical": 0, "releasedBaseline": [],
@@ -1684,6 +1728,7 @@ class DeploymentEngine:
             journal = self.state_dir / "reconcile-journal.json"
             journal_ops = [[key, op] for key, op, _old, _new, _extra in plan["ops"] if op not in ("noop", "skip")]
             journal_ops.extend([[row["key"], "external:" + row["status"]] for row in plan["external"]])
+            journal_ops.extend([[row["key"], "unmanaged:" + effective[row["key"]]] for row in unmanaged_rows])
             atomic_write_json(journal, {
                 "timestamp": now_iso(),
                 "state": "Reconciling",
@@ -1694,13 +1739,79 @@ class DeploymentEngine:
                      "choice": effective.get(row["key"])}
                     for row in plan["external"]
                 ],
+                "unmanaged": [
+                    {"key": row["key"], "choice": effective[row["key"]]}
+                    for row in unmanaged_rows
+                ],
             })
             removed_targets = []
+            ignored_map = dict(manifest.get("ignoredUnmanaged") or {})
             external_by_key = {row["key"]: row for row in plan["external"]}
+            unmanaged_by_key = {row["key"]: row for row in unmanaged_rows}
             op_by_key = {key: (op, old, new, extra) for key, op, old, new, extra in plan["ops"]}
-            all_keys = sorted(set(op_by_key) | set(external_by_key))
+            all_keys = sorted(set(op_by_key) | set(external_by_key) | set(unmanaged_by_key))
             try:
                 for key in all_keys:
+                    if key in unmanaged_by_key:
+                        row = unmanaged_by_key[key]
+                        action = effective[key]
+                        rel = row["path"]
+                        if action == "ignore":
+                            ignored_map[key] = {
+                                "size": row.get("gameSize"), "mtimeNs": row.get("gameMtimeNs"),
+                            }
+                            result["unmanagedIgnored"] += 1
+                            continue
+                        if action == "delete":
+                            if row.get("protected") or row.get("baseline"):
+                                raise RuntimeError(f"Refusing to delete protected game path: {key}")
+                            src = self.game_root / rel
+                            try:
+                                make_writable(src)
+                                remove_file(src)
+                            except Exception as exc:
+                                result["conflicts"].append(key)
+                                result["unmanagedFailures"].append({"key": key, "error": str(exc)})
+                                continue
+                            ignored_map.pop(key, None)
+                            removed_targets.append(src)
+                            result["unmanagedDeleted"] += 1
+                            continue
+                        src = self.game_root / rel
+                        dst = self.overwrite_dir / rel
+                        try:
+                            moved = self._retry_io(lambda: move_to_overwrite(src, dst))
+                            dst_st = os.stat(ensure_long_path(dst))
+                            item = {
+                                "source": str(dst), "mod": "Overwrite", "preferredPath": rel,
+                                "size": dst_st.st_size, "mtime_ns": dst_st.st_mtime_ns,
+                                "priority": len(self.active_mods),
+                                "backup": key if key in backups else None,
+                                "method": link_method_for_key(key),
+                            }
+                            if moved == "samefile":
+                                self._adopt_existing(
+                                    item, src, link_method_for_key(key),
+                                    baseline_keys=baseline_keys, backups=backups,
+                                )
+                            else:
+                                try:
+                                    self._place_entry(item)
+                                except Exception:
+                                    try:
+                                        if not long_exists(src) and long_exists(dst):
+                                            move_path(dst, src)
+                                    except OSError:
+                                        pass
+                                    raise
+                            entries[key] = item
+                            ignored_map.pop(key, None)
+                            result["unmanagedMoved"] += 1
+                        except Exception as exc:
+                            result["conflicts"].append(key)
+                            result["unmanagedFailures"].append({"key": key, "error": str(exc)})
+                        continue
+
                     if key in external_by_key:
                         row = external_by_key[key]
                         old = row.get("_oldEntry")
@@ -1882,6 +1993,19 @@ class DeploymentEngine:
                     self._reconcile_generated(desired, manifest, backups, result, stamp)
                 if removed_targets:
                     self._prune_empty_parents(removed_targets)
+                if scope is None:
+                    ignored_map = {
+                        k: v for k, v in ignored_map.items() if long_is_file(self.game_root / k)
+                    }
+                else:
+                    ignored_map = {
+                        k: v for k, v in ignored_map.items()
+                        if k not in scope or long_is_file(self.game_root / k)
+                    }
+                if ignored_map:
+                    manifest["ignoredUnmanaged"] = ignored_map
+                else:
+                    manifest.pop("ignoredUnmanaged", None)
                 if plan["scope"] is None:
                     manifest["loadOrder"] = desired["load_order"]
                     manifest["modlistHash"] = self._modlist_hash()
@@ -2254,6 +2378,8 @@ class DeploymentEngine:
                     result["pendingModCollisions"].append({"key": key, "mod": mod_name, "path": rel})
                     result["blocked"].append(key)
                     changed = True
+                    continue
+                if _ignored_unmanaged_match(manifest, key, _stat_sig(src)):
                     continue
                 result["capturedKeys"].append(key)
                 try:

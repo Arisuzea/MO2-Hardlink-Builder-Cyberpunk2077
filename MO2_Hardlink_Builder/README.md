@@ -53,8 +53,9 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   chips, search, selected-row bulk buttons, single-click Action dropdowns,
   and double-click diff. It opens maximized by default, uses MO2's native
   theme without custom stylesheets, and keeps button labels unclipped by
-  wrapping bulk buttons. `Delete` is never a default action in any mode.
-  Restore is report-only: only the table, `Cancel`, and `Restore` are shown.
+  wrapping bulk buttons. `Delete` is never a default action in any
+  mode. Restore is report-only: only the table, `Cancel`, and `Restore` are
+  shown.
 - Successful operations without review rows show a non-modal summary popup
   with configurable auto-close (default 8 seconds, `0` stays open).
   `Settings...` edits this and the review window and Action dropdown sizing.
@@ -103,6 +104,16 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   files into `overwrite/` and hardlinks them back as `Overwrite` manifest
   entries. The sweep is gated on no running game/tool, verifies the exe
   fingerprint, rolls back failed links, and marks state Dirty on failures.
+  Untracked files whose exact size and mtime match an `ignoredUnmanaged`
+  manifest record are skipped.
+- Redeploy resolves unmanaged game files with explicit choices: `Move to
+  Overwrite` moves the file to `overwrite/` and tracks it as an `Overwrite`
+  entry (relinked in Redeploy, moved only in Restore), `Delete` removes the
+  game file directly, and `Ignore` records its size/mtime in
+  `manifest.ignoredUnmanaged` so that unchanged copy stops appearing in
+  Redeploy; editing it makes it reappear. Missing choices raise
+  `Unresolved unmanaged files`, enabled mods owning the path block redeploy,
+  and protected paths refuse Move to Overwrite and Delete.
 - In-place writes through a hardlink still mutate the mod or overwrite
   source. Existing known paths are not swept; paths absent from the baseline
   and manifest are moved to `overwrite/` regardless of extension or log

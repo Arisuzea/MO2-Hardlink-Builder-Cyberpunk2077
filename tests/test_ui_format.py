@@ -194,7 +194,9 @@ class UiFormatTests(unittest.TestCase):
         summary = ui_format.build_result_summary(
             "reconcile",
             {"state": "Deployed", "adds": 1, "replaces": 2, "repairs": 3, "removes": 4, "noops": 5,
-             "backups": 1, "generated": 1, "conflicts": [], "recovered": ["r6/a.reds"]},
+             "backups": 1, "generated": 1, "conflicts": [], "recovered": ["r6/a.reds"],
+             "unmanagedMoved": 1, "unmanagedDeleted": 2, "unmanagedIgnored": 3,
+             "unmanagedFailures": [{"key": "r6/fail.bin", "error": "busy"}]},
             1.5, "Main", r"D:\Game", "Dirty", "Deployed",
         )
         rows = dict(summary.rows)
@@ -202,7 +204,12 @@ class UiFormatTests(unittest.TestCase):
         self.assertEqual(rows["Added"], "1")
         self.assertEqual(rows["Repaired links"], "3")
         self.assertEqual(rows["No-op"], "5")
+        self.assertEqual(rows["Unmanaged moved to Overwrite"], "1")
+        self.assertEqual(rows["Unmanaged deleted"], "2")
+        self.assertEqual(rows["Unmanaged ignored"], "3")
         self.assertIn("r6/a.reds", summary.details)
+        self.assertIn("r6/fail.bin: busy", summary.details)
+        self.assertIn("1 unmanaged file(s) could not be resolved", " ".join(summary.warnings))
         self.assertNotIn("{'", summary.details)
 
     def test_report_payload_and_error_cleaning(self):

@@ -461,5 +461,91 @@ class ReconcileTests(unittest.TestCase):
         self.assertTrue(target.is_file())
         self.assertEqual(target.read_text(encoding="utf-8"), "modded")
 
+    def test_unmanaged_delete_removes_file_and_clears_review(self):
+        engine = self.f.engine()
+        engine.deploy()
+        key = "r6/config/runtime.ini"
+        self.f.write_game(key, "new")
+        self.assertEqual([row["key"] for row in engine.unmanaged_preview()], [key])
+        result = engine.reconcile(resolutions={key: "delete"})
+        self.assertEqual(result["unmanagedDeleted"], 1)
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(result["state"], "Deployed")
+        self.assertFalse((self.f.game / key).exists())
+        self.assertEqual(engine.unmanaged_preview(), [])
+
+    def test_unmanaged_move_to_overwrite_tracks_entry_and_relinks(self):
+        engine = self.f.engine()
+        engine.deploy()
+        key = "r6/config/runtime.ini"
+        old_overwrite = self.f.overwrite / key
+        old_overwrite.parent.mkdir(parents=True, exist_ok=True)
+        old_overwrite.write_text("old", encoding="utf-8")
+        self.f.write_game(key, "new")
+        result = engine.reconcile(resolutions={key: "move_overwrite"})
+        self.assertEqual(result["unmanagedMoved"], 1)
+        self.assertEqual(result["conflicts"], [])
+        self.assertEqual(result["state"], "Deployed")
+        stored = self.f.overwrite / key
+        target = self.f.game / key
+        self.assertEqual(stored.read_text(encoding="utf-8"), "new")
+        self.assertEqual(target.read_text(encoding="utf-8"), "new")
+        self.assertEqual(target.stat().st_ino, stored.stat().st_ino)
+        entry = engine.read_manifest()["entries"][key]
+        self.assertEqual(entry["mod"], "Overwrite")
+        self.assertEqual(engine.unmanaged_preview(), [])
+        self.assertEqual(engine.reconcile()["state"], "Deployed")
+
+    def test_unmanaged_ignore_records_snapshot_and_survives_sweep(self):
+        engine = self.f.engine()
+        engine.deploy()
+        key = "r6/config/runtime.ini"
+        self.f.write_game(key, "new")
+        result = engine.reconcile(resolutions={key: "ignore"})
+        self.assertEqual(result["unmanagedIgnored"], 1)
+        self.assertEqual(result["state"], "Deployed")
+        self.assertTrue((self.f.game / key).is_file())
+        self.assertEqual(engine.unmanaged_preview(), [])
+        self.assertEqual(engine.reconcile()["state"], "Deployed")
+        sweep = engine.sweep_runtime_files()
+        self.assertEqual(sweep["captured"], 0)
+        self.assertEqual(sweep["failures"], [])
+        self.assertTrue((self.f.game / key).is_file())
+
+        (self.f.game / key).write_text("changed", encoding="utf-8")
+        self.assertEqual([row["key"] for row in engine.unmanaged_preview()], [key])
+        result = engine.reconcile(resolutions={key: "delete"})
+        self.assertEqual(result["unmanagedDeleted"], 1)
+        self.assertFalse((self.f.game / key).exists())
+
+    def test_unmanaged_requires_explicit_choice_and_protected_refuses_delete(self):
+        engine = self.f.engine()
+        engine.deploy()
+        key = "r6/config/runtime.ini"
+        self.f.write_game(key, "new")
+        with self.assertRaisesRegex(RuntimeError, "Unresolved unmanaged files"):
+            engine.reconcile()
+        protected = "r6/cache/rogue.bin"
+        self.f.write_game(protected, "cache")
+        row = next(row for row in engine.unmanaged_preview() if row["key"] == protected)
+        self.assertTrue(row["protected"])
+        with self.assertRaisesRegex(RuntimeError, "Refusing to modify protected game path"):
+            engine.reconcile(resolutions={key: "delete", protected: "delete"})
+        self.assertTrue((self.f.game / protected).is_file())
+        self.assertEqual(engine.reconcile(resolutions={key: "delete", protected: "ignore"})["state"], "Deployed")
+
+    def test_unmanaged_pending_mod_collision_blocks_reconcile(self):
+        engine = self.f.engine()
+        engine.deploy()
+        key = "r6/config/new.txt"
+        self.f.write_game(key, "runtime")
+        self.f.write_mod("ModC", key, "from mod")
+        colliding = self.f.engine(active=["ModA", "ModB", "ModC", "--- Section_separator"])
+        row = next(row for row in colliding.unmanaged_preview() if row["key"] == key)
+        self.assertEqual(row["status"], "pending_mod_collision")
+        with self.assertRaisesRegex(RuntimeError, "enabled mod owns unmanaged file"):
+            colliding.reconcile(resolutions={key: "ignore"})
+        self.assertTrue((self.f.game / key).is_file())
+
 if __name__ == "__main__":
     unittest.main()

@@ -1468,6 +1468,10 @@ def build_result_summary(
         runtime_kept = int(payload.get("runtimeKept", 0) or 0)
         runtime_mapped = int(payload.get("runtimeKeepMapped", 0) or 0)
         runtime_backups = int(payload.get("runtimeBackups", 0) or 0)
+        unmanaged_moved = int(payload.get("unmanagedMoved", 0) or 0)
+        unmanaged_deleted = int(payload.get("unmanagedDeleted", 0) or 0)
+        unmanaged_ignored = int(payload.get("unmanagedIgnored", 0) or 0)
+        unmanaged_failures = _safe_list(payload.get("unmanagedFailures"))
         fallback_warnings = _safe_list(payload.get("deletedFallbackWarnings"))
         modlist = _safe_dict(payload.get("modlist"))
         modlist_display = str(modlist.get("display") or modlist.get("source") or "")
@@ -1492,9 +1496,19 @@ def build_result_summary(
             ("Conflicts", format_int(len(conflicts))),
             ("Elapsed", format_duration(elapsed_seconds)),
         )
+        unmanaged_rows = []
+        if unmanaged_moved:
+            unmanaged_rows.append(("Unmanaged moved to Overwrite", format_int(unmanaged_moved)))
+        if unmanaged_deleted:
+            unmanaged_rows.append(("Unmanaged deleted", format_int(unmanaged_deleted)))
+        if unmanaged_ignored:
+            unmanaged_rows.append(("Unmanaged ignored", format_int(unmanaged_ignored)))
+        rows = rows + tuple(unmanaged_rows)
         warnings: List[str] = []
         if conflicts:
             warnings.append(f"{format_int(len(conflicts))} file(s) could not be reconciled and were left in place.")
+        if unmanaged_failures:
+            warnings.append(f"{format_int(len(unmanaged_failures))} unmanaged file(s) could not be resolved and were left in place.")
         if fallback_warnings:
             warnings.append(f"{format_int(len(fallback_warnings))} fallback exposure warning(s) for kept-deleted files.")
         warnings.extend(_modlist_warnings(modlist))
@@ -1517,7 +1531,12 @@ def build_result_summary(
             f"Runtime backups: {format_int(runtime_backups)}",
             f"Elapsed: {format_duration(elapsed_seconds)}",
         ]
+        lines.extend(f"{label}: {value}" for label, value in unmanaged_rows)
         _conflict_paths(lines, "Conflicts", conflicts)
+        _conflict_paths(lines, "Unmanaged failures", [
+            f"{item.get('key')}: {item.get('error')}" if isinstance(item, dict) else str(item)
+            for item in unmanaged_failures
+        ])
         _conflict_paths(lines, "Recovered targets", recovered)
         _conflict_paths(lines, "Kept deleted fallback warnings",
                         [f"{item.get('key')}: {item.get('warning')}" if isinstance(item, dict) else str(item)
