@@ -253,6 +253,22 @@ class UncleanBaselineTests(unittest.TestCase):
         self.assertGreater(refreshed["files"], 0)
         self.assertEqual([row["key"] for row in engine.unclean_check()["kept"]], [rel])
 
+    def test_enabled_mod_at_kept_path_survives_deploy_and_restore(self):
+        engine = self.clean_engine()
+        rel = "r6/config/shared.txt"
+        self.f.write_game(rel, "kept-original")
+        engine.cleanup({rel: "keep"})
+        self.f.write_mod("ModB", rel, "from-mod")
+        source = self.f.mods / "ModB" / rel
+        source_before = source.read_bytes()
+        engine.deploy()
+        result = engine.restore()
+        self.assertEqual(result["state"], "Clean")
+        self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), "kept-original")
+        self.assertEqual(source.read_bytes(), source_before)
+        self.assertEqual([row["key"] for row in engine.unclean_check()["kept"]], [rel])
+        self.assertTrue((self.f.state / "kept_files.json").is_file())
+
     def test_refresh_baseline_refuses_mod_only_files_except_kept_and_exempt_stub(self):
         engine = self.clean_engine()
         self.f.write_game("mods/old/leftover.dll", "left")
