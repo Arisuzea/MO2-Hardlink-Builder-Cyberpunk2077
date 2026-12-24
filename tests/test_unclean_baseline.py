@@ -42,9 +42,18 @@ class UncleanBaselineTests(unittest.TestCase):
     def write_dirty_baseline(self, extra_files):
         """Simulate an old build whose first Deploy captured leftovers as vanilla."""
         from model.engines.baseline import capture_baseline, write_baseline
+        from model.engines.path_utils import normalize_key
         for rel in extra_files:
             self.f.write_game(rel, f"leftover:{rel}")
         data = capture_baseline(self.f.game, "bin/x64/Cyberpunk2077.exe")
+        for rel in extra_files:
+            key = normalize_key(rel)
+            st = (self.f.game / rel).stat()
+            data["files"][key] = {"size": st.st_size, "mtimeNs": st.st_mtime_ns}
+            parts = key.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                data["dirs"].append("/".join(parts[:i]) + "/")
+        data["dirs"] = sorted(set(data["dirs"]))
         write_baseline(self.f.state, data)
         return data
 
@@ -205,9 +214,102 @@ class UncleanBaselineTests(unittest.TestCase):
         self.f.write_game(rel, "keep")
         before = tree_hash(self.f.game)
         result = engine.cleanup({rel: "keep"})
-        self.assertEqual(result["kept"], 1)
+        self.assertEqual(result["kept"], [rel])
         self.assertEqual(result["moved"] + result["deleted"], [])
+        self.assertEqual(result["baselineRemoved"], 0)
         self.assertEqual(tree_hash(self.f.game), before)
+        self.assertIn(rel, json.loads((self.f.state / "kept_files.json").read_text())["files"])
+        check = engine.unclean_check()
+        self.assertEqual(check["unclean"], [])
+        self.assertEqual([row["key"] for row in check["kept"]], [rel])
+        self.assertEqual(check["kept"][0]["reason"], "kept")
+
+    def test_kept_file_stops_blocking_survives_deploy_restore_and_stays_out_of_baseline(self):
+        engine = self.clean_engine()
+        rel = "archive/pc/mod/keep.bin"
+        self.write_dirty_baseline([rel])
+        dirty = self.read_baseline()
+        self.assertIn(rel, dirty["files"])
+        self.assertIn("archive/pc/mod/", dirty["dirs"])
+        result = engine.cleanup({rel: "keep"})
+        self.assertEqual(result["kept"], [rel])
+        self.assertEqual(result["baselineRemoved"], 1)
+        self.assertTrue((self.f.game / rel).is_file())
+        baseline = self.read_baseline()
+        self.assertNotIn(rel, baseline["files"])
+        self.assertNotIn("archive/pc/mod/", baseline["dirs"])
+        check = engine.unclean_check()
+        self.assertEqual(check["unclean"], [])
+        self.assertEqual([row["key"] for row in check["kept"]], [rel])
+        self.assertEqual(engine.dry_run()["blockers"], [])
+        engine.deploy()
+        self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), f"leftover:{rel}")
+        self.assertNotIn(rel, engine.unmanaged_preview())
+        engine.restore()
+        self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), f"leftover:{rel}")
+        self.assertFalse((self.f.overwrite / rel).exists())
+        refreshed = engine.refresh_baseline()
+        self.assertNotIn(rel, self.read_baseline()["files"])
+        self.assertGreater(refreshed["files"], 0)
+        self.assertEqual([row["key"] for row in engine.unclean_check()["kept"]], [rel])
+
+    def test_refresh_baseline_refuses_mod_only_files_except_kept_and_exempt_stub(self):
+        engine = self.clean_engine()
+        self.f.write_game("mods/old/leftover.dll", "left")
+        self.f.write_game("mods/.stub", "")
+        before = (self.f.state / "clean_baseline.json").read_bytes()
+        with self.assertRaises(RuntimeError) as ctx:
+            engine.refresh_baseline()
+        self.assertIn("mod-only", str(ctx.exception))
+        self.assertIn("mods/old/leftover.dll", str(ctx.exception))
+        self.assertEqual((self.f.state / "clean_baseline.json").read_bytes(), before)
+        engine.cleanup({"mods/old/leftover.dll": "keep"})
+        refreshed = engine.refresh_baseline()
+        self.assertGreater(refreshed["files"], 0)
+        baseline = self.read_baseline()
+        self.assertNotIn("mods/old/leftover.dll", baseline["files"])
+        self.assertNotIn("mods/.stub", baseline["files"])
+        self.assertNotIn("mods/", baseline["dirs"])
+        self.assertTrue((self.f.game / "mods/old/leftover.dll").is_file())
+        self.assertTrue((self.f.game / "mods/.stub").is_file())
+
+    def test_stale_baseline_shows_refresh_baseline_and_refresh_works(self):
+        from controller import ui_format
+        engine = self.clean_engine()
+        exe = self.f.game / "bin/x64/Cyberpunk2077.exe"
+        exe.write_bytes(exe.read_bytes() + b"-patched")
+        check = engine.unclean_check()
+        self.assertTrue(check["stale"])
+        self.assertEqual(check["unclean"], [])
+        self.assertFalse(any("Unclean baseline" in b for b in engine.dry_run()["blockers"]))
+        toolbar = ui_format.build_toolbar_state(
+            "Clean", "Main", r"D:\Game", baseline_warning="Baseline stale - Refresh Baseline",
+        )
+        self.assertIn("Refresh Baseline", toolbar.status_text)
+        self.assertNotIn("Unclean", toolbar.status_text)
+        self.assertIn("Refresh Clean Baseline", toolbar.primary_tooltip)
+        refreshed = engine.refresh_baseline()
+        self.assertIsNone(engine.unclean_check()["stale"])
+        self.assertGreater(refreshed["files"], 0)
+
+    def test_mods_stub_is_game_provided_and_never_unclean(self):
+        self.f.write_game("mods/.stub", "")
+        engine = self.f.engine()
+        check = engine.unclean_check()
+        self.assertEqual(check["unclean"], [])
+        self.assertEqual(check["kept"], [])
+        engine.deploy()
+        baseline = self.read_baseline()
+        self.assertNotIn("mods/.stub", baseline["files"])
+        baseline_before = (self.f.state / "clean_baseline.json").read_bytes()
+        with self.assertRaises(RuntimeError):
+            engine.refresh_baseline()
+        self.assertEqual((self.f.state / "clean_baseline.json").read_bytes(), baseline_before)
+        engine.restore()
+        engine.refresh_baseline()
+        baseline = self.read_baseline()
+        self.assertNotIn("mods/.stub", baseline["files"])
+        self.assertTrue((self.f.game / "mods/.stub").is_file())
 
     def test_cleanup_moves_baseline_listed_mod_only_file_and_drops_it(self):
         self.f.write_game("archive/pc/content/base.archive", "base")

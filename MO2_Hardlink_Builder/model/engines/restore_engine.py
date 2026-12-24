@@ -13,6 +13,7 @@ from .baseline import (
     baseline_stale_reason,
     is_link_or_junction,
     load_baseline,
+    load_kept_keys,
     move_collision_safe,
     prune_empty_dirs,
     scan_game_tree,
@@ -355,7 +356,8 @@ class RestoreEngine:
             else:
                 noise = []
                 untracked, _all_dirs = scan_game_tree(
-                    self.game_root, baseline, data, self.harvest_filter, noise_out=noise
+                    self.game_root, baseline, data, self.harvest_filter, noise_out=noise,
+                    kept_keys=load_kept_keys(self.state_dir),
                 )
                 result["ignored_noise"] = sorted(str(rel) for rel, _key in noise)
                 for rel, key in untracked:
@@ -569,7 +571,8 @@ class RestoreEngine:
             return result
         noise = []
         untracked, all_dirs = scan_game_tree(
-            self.game_root, baseline, data, self.harvest_filter, noise_out=noise
+            self.game_root, baseline, data, self.harvest_filter, noise_out=noise,
+            kept_keys=load_kept_keys(self.state_dir),
         )
         for rel, key in untracked:
             requested = actions.get(normalize_key(key))

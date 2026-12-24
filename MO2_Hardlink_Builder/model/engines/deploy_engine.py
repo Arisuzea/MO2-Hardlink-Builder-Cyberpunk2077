@@ -31,11 +31,13 @@ from .baseline import (
     is_mod_only_key,
     is_protected_key,
     load_baseline,
+    load_kept_keys,
     move_collision_safe,
     prune_empty_dirs,
     scan_game_tree,
     scan_unclean_tree,
     write_baseline,
+    write_kept_keys,
 )
 from .diagnostics import filesystem_name, free_bytes, running_processes, same_volume
 from .harvest_filter import DEFAULT_FILTER_PATH, HarvestFilter
@@ -1002,7 +1004,9 @@ class DeploymentEngine:
         if baseline is None or baseline_stale_reason(baseline, self.game_root, self.game_executable):
             return []
         hf = self._harvest_filter()
-        untracked, _all_dirs = scan_game_tree(self.game_root, baseline, manifest, hf)
+        untracked, _all_dirs = scan_game_tree(
+            self.game_root, baseline, manifest, hf, kept_keys=load_kept_keys(self.state_dir)
+        )
         enabled_keys = self._enabled_mod_keys(hf)
         rows = []
         for rel, key in untracked:
@@ -1938,6 +1942,7 @@ class DeploymentEngine:
         """Read-only baseline check; classifies files only while state is Clean."""
         state = load_state(self.state_dir).get("state", "Clean")
         baseline = load_baseline(self.state_dir)
+        kept_keys = load_kept_keys(self.state_dir)
         result = {
             "state": state,
             "baselinePresent": baseline is not None,
@@ -1945,6 +1950,7 @@ class DeploymentEngine:
             "cleanupEnabled": False,
             "unclean": [],
             "verify": [],
+            "kept": [],
         }
         if state != "Clean":
             return result
@@ -1953,9 +1959,12 @@ class DeploymentEngine:
             if stale:
                 result["stale"] = stale
                 return result
-        unclean, verify = scan_unclean_tree(self.game_root, baseline, self._harvest_filter())
+        unclean, verify, kept_rows = scan_unclean_tree(
+            self.game_root, baseline, self._harvest_filter(), kept_keys=kept_keys
+        )
         result["unclean"] = unclean
         result["verify"] = verify
+        result["kept"] = kept_rows
         result["cleanupEnabled"] = True
         return result
 
@@ -1989,15 +1998,20 @@ class DeploymentEngine:
                 stale = baseline_stale_reason(baseline, self.game_root, self.game_executable)
                 if stale:
                     raise RuntimeError("Cleanup disabled: " + stale)
-            unclean_rows, _verify = scan_unclean_tree(self.game_root, baseline, self._harvest_filter())
-            unclean = {row["key"]: row for row in unclean_rows}
+            kept_keys = load_kept_keys(self.state_dir)
+            unclean_rows, _verify, kept_rows = scan_unclean_tree(
+                self.game_root, baseline, self._harvest_filter(), kept_keys=kept_keys
+            )
+            rows = {row["key"]: row for row in kept_rows}
+            rows.update({row["key"]: row for row in unclean_rows})
+            kept_changed = False
             result = {
                 "state": state,
                 "moved": [],
                 "replaced": [],
                 "identicalRemoved": [],
                 "deleted": [],
-                "kept": 0,
+                "kept": [],
                 "blocked": [],
                 "failures": [],
                 "baselineRemoved": 0,
@@ -2009,10 +2023,19 @@ class DeploymentEngine:
             report_rel = report_base.relative_to(self.state_dir).as_posix()
             cleaned_paths = []
             for key, action in requested.items():
+                row = rows.get(key)
                 if action == "keep":
-                    result["kept"] += 1
+                    if row is None or is_protected_key(key):
+                        result["blocked"].append(key)
+                        continue
+                    result["kept"].append(key)
+                    if key not in kept_keys:
+                        kept_keys.add(key)
+                        kept_changed = True
+                    if baseline is not None and key in (baseline.get("files") or {}):
+                        del baseline["files"][key]
+                        result["baselineRemoved"] += 1
                     continue
-                row = unclean.get(key)
                 if row is None or is_protected_key(key):
                     result["blocked"].append(key)
                     continue
@@ -2050,6 +2073,9 @@ class DeploymentEngine:
                         move_path(src, saved)
                         result["deleted"].append(key)
                         result["reportDir"] = report_rel
+                    if key in kept_keys:
+                        kept_keys.discard(key)
+                        kept_changed = True
                     cleaned_paths.append((key, rel))
                 except (OSError, RuntimeError) as exc:
                     result["failures"].append({"key": key, "error": str(exc)})
@@ -2061,22 +2087,24 @@ class DeploymentEngine:
                     parent = parent.parent
             if baseline is None:
                 result["prunedDirs"] = prune_empty_dirs(self.game_root, candidate_dirs, [])
-                return result
-            files = baseline.get("files") or {}
-            for key, _rel in cleaned_paths:
-                if key in files:
-                    del files[key]
-                    result["baselineRemoved"] += 1
-            baseline_dirs = baseline.get("dirs") or []
-            protected_dirs = [d for d in baseline_dirs if not is_mod_only_key(d)]
-            result["prunedDirs"] = prune_empty_dirs(self.game_root, candidate_dirs, protected_dirs)
-            gone_dirs = {normalize_key(d) + "/" for d in candidate_dirs if not long_is_dir(self.game_root / d)}
-            kept_dirs = [d for d in baseline_dirs if d not in gone_dirs]
-            if result["baselineRemoved"] or len(kept_dirs) != len(baseline_dirs):
-                baseline["dirs"] = kept_dirs
-                write_baseline(self.state_dir, baseline)
-                if hasattr(self, "_baseline_keys_cache"):
-                    delattr(self, "_baseline_keys_cache")
+            else:
+                files = baseline.get("files") or {}
+                for key, _rel in cleaned_paths:
+                    if key in files:
+                        del files[key]
+                        result["baselineRemoved"] += 1
+                baseline_dirs = baseline.get("dirs") or []
+                protected_dirs = [d for d in baseline_dirs if not is_mod_only_key(d)]
+                result["prunedDirs"] = prune_empty_dirs(self.game_root, candidate_dirs, protected_dirs)
+                gone_dirs = {normalize_key(d) + "/" for d in candidate_dirs if not long_is_dir(self.game_root / d)}
+                kept_dirs = [d for d in baseline_dirs if d not in gone_dirs and not is_mod_only_key(d)]
+                if kept_dirs != baseline_dirs or result["baselineRemoved"]:
+                    baseline["dirs"] = kept_dirs
+                    write_baseline(self.state_dir, baseline)
+                    if hasattr(self, "_baseline_keys_cache"):
+                        delattr(self, "_baseline_keys_cache")
+            if kept_changed:
+                write_kept_keys(self.state_dir, kept_keys)
             return result
 
     def refresh_baseline(self):
@@ -2093,9 +2121,18 @@ class DeploymentEngine:
             procs = self._running()
             if procs:
                 raise RuntimeError("Running process blocks baseline refresh: " + ", ".join(procs))
+            kept_keys = load_kept_keys(self.state_dir)
+            unclean, _verify, _kept = scan_unclean_tree(
+                self.game_root, None, self._harvest_filter(), kept_keys=kept_keys
+            )
+            if unclean:
+                raise RuntimeError(
+                    "Refresh refused: mod-only locations contain file(s) that are not kept: "
+                    + ", ".join(row["path"] for row in unclean)
+                )
             data = capture_baseline(
                 self.game_root, self.game_executable, self._harvest_filter(),
-                mod_inodes=self._mod_inode_set(),
+                mod_inodes=self._mod_inode_set(), exclude_keys=kept_keys,
             )
             if data.get("skippedLinked"):
                 raise RuntimeError(
@@ -2205,7 +2242,7 @@ class DeploymentEngine:
 
             hf = self._harvest_filter()
             untracked, _all_dirs = scan_game_tree(
-                self.game_root, baseline, manifest, hf
+                self.game_root, baseline, manifest, hf, kept_keys=load_kept_keys(self.state_dir)
             )
             enabled_keys = self._enabled_mod_keys(hf)
             runtime_parent_dirs = set()
@@ -2550,7 +2587,7 @@ class DeploymentEngine:
             if not baseline_present and not baseline_missing:
                 baseline_data = capture_baseline(
                     self.game_root, self.game_executable, self._harvest_filter(),
-                    mod_inodes=self._mod_inode_set(),
+                    mod_inodes=self._mod_inode_set(), exclude_keys=load_kept_keys(self.state_dir),
                 )
                 if baseline_data.get("skippedLinked"):
                     raise RuntimeError(

@@ -64,14 +64,18 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   (`archive/pc/mod/`, `mods/`, `red4ext/`, `r6/scripts/`, `r6/tweaks/`,
   `bin/x64/plugins/`, `bin/x64/version.dll`, `bin/x64/winmm.dll`), are unclean
   and block Deploy. Before the first automatic baseline capture only the
-  mod-only check runs. Changed or missing vanilla files are report-only
-  (`Verify game files`), a stale baseline disables cleanup, and harvest-filter
-  noise is ignored outside mod-only locations. `cleanup(actions)` moves unclean
-  files to `overwrite/`, deletes them to `reports/cleanup-<stamp>/deleted/`, or
-  keeps them. Overwrite collisions save the replaced file under
+  mod-only check runs. `mods/.stub` is game-provided and exempt. Changed or
+  missing vanilla files are report-only (`Verify game files`), a stale baseline
+  disables cleanup, and harvest-filter noise is ignored outside mod-only
+  locations. `cleanup(actions)` moves unclean files to `overwrite/`, deletes
+  them to `reports/cleanup-<stamp>/deleted/`, or keeps them. Kept files are
+  remembered in `kept_files.json`, listed as Kept, stay in place, no longer
+  block Deploy, and are excluded from the baseline (and dropped if an old
+  baseline listed them). Overwrite collisions save the replaced file under
   `reports/cleanup-<stamp>/replaced/`, identical copies remove the game copy,
   and cleaned paths are dropped from the baseline with empty non-vanilla
-  folders pruned.
+  folders pruned. `refresh_baseline` refuses while mod-only locations contain
+  anything except kept files and `mods/.stub`.
 - Restore sweeps `current_game_files - clean_baseline - deploy_manifest` into
   `overwrite/` with collision safety: existing different files are kept and
   the incoming file is moved under `reports/overwrite-conflicts-<stamp>/`;
