@@ -278,6 +278,37 @@ class ReviewTableModelTests(unittest.TestCase):
         for legacy in ("Consequence", "Proof", "Domain", "scope_combo"):
             self.assertNotIn(legacy, source)
 
+    def test_restore_review_is_read_only_with_only_cancel_and_restore(self):
+        source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        block = source.split("class ReviewDialog(QDialog):")[1].split("class FormattedDialog", 1)[0]
+        qt_source = (PLUGIN / "qt_compat.py").read_text(encoding="utf-8")
+        for token in ("NO_EDIT_TRIGGERS", "NO_SELECTION"):
+            self.assertIn(token, qt_source)
+        self.assertIn('self.read_only = self.mode == "restore"', block)
+        self.assertIn("self.filter_bar.setVisible(not self.read_only)", block)
+        self.assertIn("self.bulk_widget.setVisible(not self.read_only)", block)
+        self.assertIn("bulk_specs = ()", block)
+        self.assertNotIn('elif self.mode == "restore":', block)
+        self.assertIn("self.table.setSelectionMode(NO_SELECTION)", block)
+        self.assertIn("self.table.setEditTriggers(NO_EDIT_TRIGGERS)", block)
+        self.assertIn("self.table.setSortingEnabled(not self.read_only)", block)
+        self.assertIn("header.setSectionsClickable(False)", block)
+        self.assertIn("self.table.setColumnHidden(ACTION_COLUMN, self.read_only)", block)
+        self.assertIn(
+            "if self.read_only or not index.isValid() or index.column() != ACTION_COLUMN:",
+            block,
+        )
+        self.assertIn(
+            "if self.read_only or not index.isValid() or index.column() == ACTION_COLUMN:",
+            block,
+        )
+        footer = block.split("footer_row = QHBoxLayout()", 1)[1].split(
+            "layout.addLayout(footer_row)", 1
+        )[0]
+        self.assertEqual(footer.count("QPushButton("), 2)
+        self.assertIn('QPushButton("Cancel", self)', footer)
+        self.assertIn("self.apply_button = QPushButton", footer)
+
     def test_ui_followup_wiring_contract_source(self):
         integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
         fallback = (PLUGIN / "fallback_tools.py").read_text(encoding="utf-8")

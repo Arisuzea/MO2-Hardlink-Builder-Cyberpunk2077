@@ -13,6 +13,8 @@ from ..qt_compat import (
     FORM_ALL_NON_FIXED,
     FORM_DONT_WRAP,
     HORIZONTAL,
+    NO_EDIT_TRIGGERS,
+    NO_SELECTION,
     SELECT_ROWS,
     TEXT_SELECTABLE_BY_MOUSE,
     TOOLTIP_ROLE,
@@ -286,6 +288,7 @@ class ReviewDialog(QDialog):
         super().__init__(parent)
         self.model = model
         self.mode = str(mode or getattr(model, "mode", None) or "redeploy")
+        self.read_only = self.mode == "restore"
         self.choice = None
         self._profile_key = str(profile_key or "")
         self._chip_guard = False
@@ -319,7 +322,9 @@ class ReviewDialog(QDialog):
         self.warnings_label.setVisible(bool(warnings))
         layout.addWidget(self.warnings_label)
 
-        filters = QHBoxLayout()
+        self.filter_bar = QWidget(self)
+        filters = QHBoxLayout(self.filter_bar)
+        filters.setContentsMargins(0, 0, 0, 0)
         self.all_chip = QPushButton("All", self)
         self.all_chip.setCheckable(True)
         self.all_chip.setChecked(True)
@@ -339,7 +344,8 @@ class ReviewDialog(QDialog):
         self.search_edit.setMinimumWidth(240)
         self.search_edit.textChanged.connect(self._update_filter)
         filters.addWidget(self.search_edit)
-        layout.addLayout(filters)
+        layout.addWidget(self.filter_bar)
+        self.filter_bar.setVisible(not self.read_only)
 
         self.qt_model = ReviewTableModel(self.data, self)
         self.proxy = ReviewFilterProxy(self)
@@ -347,24 +353,31 @@ class ReviewDialog(QDialog):
         self.table = QTableView(self)
         self.table.setModel(self.proxy)
         self.table.setSelectionBehavior(SELECT_ROWS)
-        self.table.setSelectionMode(EXTENDED_SELECTION)
-        self.table.setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)
+        if self.read_only:
+            self.table.setSelectionMode(NO_SELECTION)
+            self.table.setEditTriggers(NO_EDIT_TRIGGERS)
+        else:
+            self.table.setSelectionMode(EXTENDED_SELECTION)
+            self.table.setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        self.table.setSortingEnabled(True)
+        self.table.setSortingEnabled(not self.read_only)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
+        if self.read_only:
+            header.setSectionsClickable(False)
         header.setSectionResizeMode(_HEADER_INTERACTIVE)
         if len(COLUMNS):
             header.setSectionResizeMode(0, _HEADER_STRETCH)
         for column, width_value in ((1, 165), (2, 140), (3, 90), (4, 180)):
             header.resizeSection(column, width_value)
-        self.table.setItemDelegateForColumn(
-            ACTION_COLUMN,
-            ReviewActionDelegate(self.data, self._ui_settings["actionMenuMinWidth"], self),
-        )
+        if not self.read_only:
+            self.table.setItemDelegateForColumn(
+                ACTION_COLUMN,
+                ReviewActionDelegate(self.data, self._ui_settings["actionMenuMinWidth"], self),
+            )
         self.table.clicked.connect(self._on_cell_clicked)
         self.table.doubleClicked.connect(self._on_double_click)
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
@@ -385,18 +398,13 @@ class ReviewDialog(QDialog):
         self.bulk_layout.setVerticalSpacing(6)
         self._bulk_order = []
         self.bulk_buttons = {}
-        if self.mode == "cleanup":
+        if self.read_only:
+            bulk_specs = ()
+        elif self.mode == "cleanup":
             bulk_specs = (
                 ("Keep", "keep", False),
                 ("Move to Overwrite", "move", False),
                 ("Delete", "delete", True),
-            )
-        elif self.mode == "restore":
-            bulk_specs = (
-                ("Move to Overwrite", "move_overwrite", False),
-                ("Ignore", "ignore", False),
-                ("Delete", "delete", True),
-                ("Clean", "delete_logs", True),
             )
         else:
             bulk_specs = (
@@ -419,6 +427,7 @@ class ReviewDialog(QDialog):
             self._bulk_order.append(button)
             self.bulk_buttons[action] = button
         layout.addWidget(self.bulk_widget)
+        self.bulk_widget.setVisible(not self.read_only)
 
         footer_row = QHBoxLayout()
         self.footer_label = QLabel(self.data.footer_text())
@@ -445,6 +454,7 @@ class ReviewDialog(QDialog):
                     self.restoreGeometry(saved_geometry)
         except Exception:
             pass
+        self.table.setColumnHidden(ACTION_COLUMN, self.read_only)
         if self._ui_settings["reviewMaximized"]:
             self.setWindowState(self.windowState() | WINDOW_MAXIMIZED)
 
@@ -516,6 +526,8 @@ class ReviewDialog(QDialog):
             button.setEnabled(bool(selected) and supported)
 
     def _bulk(self, action, confirm=False):
+        if self.read_only:
+            return
         rows = self._selected_source_rows()
         if action == "delete_logs":
             rows = [
@@ -548,14 +560,14 @@ class ReviewDialog(QDialog):
         self._update_bulk_buttons()
 
     def _on_cell_clicked(self, index):
-        if not index.isValid() or index.column() != ACTION_COLUMN:
+        if self.read_only or not index.isValid() or index.column() != ACTION_COLUMN:
             return
         if not is_editable_column(index.column()):
             return
         QTimer.singleShot(0, lambda i=index: self._open_action_popup(i))
 
     def _open_action_popup(self, index):
-        if not index.isValid() or index.column() != ACTION_COLUMN:
+        if self.read_only or not index.isValid() or index.column() != ACTION_COLUMN:
             return
         self.table.setCurrentIndex(index)
         self.table.edit(index)
@@ -564,7 +576,7 @@ class ReviewDialog(QDialog):
             editors[-1].showPopup()
 
     def _on_double_click(self, index):
-        if not index.isValid() or index.column() == ACTION_COLUMN:
+        if self.read_only or not index.isValid() or index.column() == ACTION_COLUMN:
             return
         source_row = self.proxy.mapToSource(index).row()
         row = self.data.row_for_index(source_row)
@@ -624,9 +636,10 @@ class ReviewDialog(QDialog):
                 suffix = self._profile_key or "default"
                 if not self.isMaximized():
                     self._settings.setValue(f"geometry/{suffix}", self.saveGeometry())
-                self._settings.setValue(
-                    f"header/{suffix}", self.table.horizontalHeader().saveState()
-                )
+                if not self.read_only:
+                    self._settings.setValue(
+                        f"header/{suffix}", self.table.horizontalHeader().saveState()
+                    )
         except Exception:
             pass
         super().done(result)

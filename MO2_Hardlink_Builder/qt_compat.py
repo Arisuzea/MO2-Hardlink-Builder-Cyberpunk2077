@@ -86,6 +86,7 @@ _SELECTION_BEHAVIOR = getattr(QAbstractItemView, "SelectionBehavior", QAbstractI
 SELECT_ROWS = getattr(_SELECTION_BEHAVIOR, "SelectRows")
 _SELECTION_MODE = getattr(QAbstractItemView, "SelectionMode", QAbstractItemView)
 EXTENDED_SELECTION = getattr(_SELECTION_MODE, "ExtendedSelection")
+NO_SELECTION = _enum_value(QAbstractItemView, "SelectionMode", "NoSelection", 0)
 _SORT_ORDER = getattr(Qt, "SortOrder", Qt)
 ASCENDING_ORDER = getattr(_SORT_ORDER, "AscendingOrder")
 DESCENDING_ORDER = getattr(_SORT_ORDER, "DescendingOrder")
@@ -104,6 +105,7 @@ WINDOW_MAXIMIZED = _enum_value(Qt, "WindowState", "WindowMaximized", 0x2)
 EDIT_TRIGGERS_SINGLE_CLICK = (
     _EDIT_CURRENT_CHANGED | _EDIT_SELECTED_CLICKED | _EDIT_DOUBLE_CLICKED | _EDIT_KEY_PRESSED
 )
+NO_EDIT_TRIGGERS = _enum_value(QAbstractItemView, "EditTrigger", "NoEditTriggers", 0)
 ELIDE_MIDDLE = _enum_value(Qt, "TextElideMode", "ElideMiddle", 3)
 STYLE_CE_COMBOBOX = _enum_value(QStyle, "ControlElement", "CE_ComboBox", None)
 STYLE_CC_COMBOBOX = _enum_value(QStyle, "ComplexControl", "CC_ComboBox", None)
@@ -122,9 +124,9 @@ __all__ = [
     "ALIGN_RIGHT", "ALIGN_LEFT", "ALIGN_TOP", "TEXT_SELECTABLE_BY_MOUSE",
     "WINDOW_MODAL", "TOOL_BUTTON_TEXT_BESIDE_ICON", "TOOL_BUTTON_MENU_BUTTON_POPUP",
     "WINDOW_FLAG_CLOSE", "WINDOW_MAXIMIZED", "DISPLAY_ROLE", "EDIT_ROLE", "TOOLTIP_ROLE", "DECORATION_ROLE",
-    "USER_ROLE", "HORIZONTAL", "SELECT_ROWS", "EXTENDED_SELECTION", "ASCENDING_ORDER",
+    "USER_ROLE", "HORIZONTAL", "SELECT_ROWS", "EXTENDED_SELECTION", "NO_SELECTION", "ASCENDING_ORDER",
     "DESCENDING_ORDER", "FORM_ALL_NON_FIXED", "FORM_DONT_WRAP",
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
-    "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "ELIDE_MIDDLE",
+    "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "NO_EDIT_TRIGGERS", "ELIDE_MIDDLE",
     "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN",
 ]
