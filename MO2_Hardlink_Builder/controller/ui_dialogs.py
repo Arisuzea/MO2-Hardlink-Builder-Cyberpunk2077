@@ -85,6 +85,38 @@ def save_ui_settings(values) -> dict:
     return normalized
 
 
+def action_tooltip(action: str, mode: str = "redeploy") -> str:
+    if action == "overwrite":
+        return ("Set Overwrite: copy the runtime game file over the mod's staged file (saving the old staged file to reports) and redeploy it.")
+    if action == "reuse":
+        return "Set Reuse Staged File: restore the mod's staged file, backing up a replaced game copy first."
+    if action == "keep":
+        if mode == "cleanup":
+            return "Keep: remember the selected file as kept so it stops being reported as unclean and is skipped by refresh."
+        return "Set Keep Deleted: keep the runtime deletion and drop the manifest entry; the staged copy is saved to reports."
+    if action == "move":
+        return "Move to Overwrite: move the selected unclean file out of the game folder into overwrite/."
+    if action == "move_overwrite":
+        if mode == "restore":
+            return "Move to Overwrite: move the game file into overwrite/ without relinking."
+        return "Move to Overwrite: save this file in overwrite/ and link it back as an Overwrite entry so it stops being reported."
+    if action == "ignore":
+        if mode == "redeploy":
+            return "Ignore: leave the file on disk and hide this exact unchanged copy from Redeploy; any edit makes it reappear."
+        return "Ignore: leave the file on disk; Restore does not touch it."
+    if action == "delete":
+        if mode == "cleanup":
+            return "Delete: move selected files out of the game folder into the cleanup report; baseline and protected files are refused."
+        if mode == "restore":
+            return "Delete: remove the selected game file after confirmation; baseline and protected files are refused."
+        return "Delete: remove selected game files from disk after confirmation; kept-deleted rows do not offer this choice."
+    if action == "delete_logs":
+        return "Clean: delete selected log and ephemeral files from the game folder after confirmation."
+    if action == "keep_both":
+        return "Keep Both: leave the existing overwrite/ file and save the incoming game file under reports."
+    return ""
+
+
 def standard_icon(widget, name: str) -> QIcon:
     style = widget.style()
     enum = getattr(QStyle, "StandardPixmap", None)
@@ -238,6 +270,9 @@ class ReviewActionDelegate(QStyledItemDelegate):
         for action in choices:
             label = self.data_obj.option_label(row, action) if row is not None else ACTION_LABELS.get(action, action)
             editor.addItem(label, action)
+            tip = action_tooltip(action, self.data_obj.mode)
+            if tip:
+                editor.setItemData(editor.count() - 1, tip, TOOLTIP_ROLE)
             longest = max(longest, editor.fontMetrics().horizontalAdvance(label))
         editor.setMaxVisibleItems(max(1, len(choices)))
         editor.view().setMinimumWidth(max(self.action_width, longest + 64))
@@ -419,6 +454,7 @@ class ReviewDialog(QDialog):
         for label, action, confirm in bulk_specs:
             button = QPushButton(label, self)
             button.ensurePolished()
+            button.setToolTip(action_tooltip(action, self.mode))
             button.setMinimumWidth(max(button.sizeHint().width(), button.fontMetrics().horizontalAdvance(label) + 32))
             button.clicked.connect(
                 lambda checked=False, a=action, c=confirm: self._bulk(a, c)

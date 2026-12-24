@@ -53,7 +53,8 @@ attachment fails, three `IPluginTool` entries appear in Tools instead.
   chips, search, selected-row bulk buttons, single-click Action dropdowns,
   and double-click diff. It opens maximized by default, uses MO2's native
   theme without custom stylesheets, and keeps button labels unclipped by
-  wrapping bulk buttons. `Delete` is never a default action in any
+  wrapping bulk buttons. Bulk buttons and Action dropdown choices have plain
+  tooltips explaining each action. `Delete` is never a default action in any
   mode. Restore is report-only: only the table, `Cancel`, and `Restore` are
   shown.
 - Successful operations without review rows show a non-modal summary popup
