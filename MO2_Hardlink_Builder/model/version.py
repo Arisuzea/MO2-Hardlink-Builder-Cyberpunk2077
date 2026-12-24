@@ -1,0 +1,2 @@
+PLUGIN_VERSION = (6, 6, 0)
+PLUGIN_VERSION_TEXT = ".".join(map(str, PLUGIN_VERSION))

@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = PROJECT_DIR / "dist" / "MO2_Hardlink_Builder"
+PLUGIN_DIR = PROJECT_DIR / "MO2_Hardlink_Builder"
 sys.path.insert(0, str(PROJECT_DIR))
 sys.path.insert(0, str(PLUGIN_DIR))
 

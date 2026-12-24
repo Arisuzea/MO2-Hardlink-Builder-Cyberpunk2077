@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
-PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
+PLUGIN = PROJECT / "MO2_Hardlink_Builder"
 sys.path.insert(0, str(PLUGIN))
 
 from model.engines.deploy_engine import DeploymentEngine  # noqa: E402
@@ -28,6 +28,16 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def tree_dirs(root: Path) -> list[str]:
+    if not root.exists():
+        return []
+    return [
+        p.relative_to(root).as_posix()
+        for p in sorted(root.rglob("*"))
+        if p.is_dir() and not p.is_symlink()
+    ]
 
 
 def tree_hash(root: Path) -> dict:

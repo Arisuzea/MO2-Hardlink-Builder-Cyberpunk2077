@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1] / "dist" / "MO2_Hardlink_Builder"
+PLUGIN_DIR = Path(__file__).resolve().parents[1] / "MO2_Hardlink_Builder"
 import sys
 sys.path.insert(0, str(PLUGIN_DIR))
 

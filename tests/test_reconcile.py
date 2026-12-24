@@ -8,11 +8,10 @@ from pathlib import Path
 from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
-PLUGIN = PROJECT / "dist" / "MO2_Hardlink_Builder"
-if str(PLUGIN) not in sys.path:
-    sys.path.insert(0, str(PLUGIN))
-if str(PROJECT) not in sys.path:
-    sys.path.insert(0, str(PROJECT))
+PLUGIN = PROJECT / "MO2_Hardlink_Builder"
+for entry in (str(PLUGIN), str(PROJECT)):
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
 
 from tests.test_phase1 import Fixture, sha256, tree_hash  # noqa: E402
 
