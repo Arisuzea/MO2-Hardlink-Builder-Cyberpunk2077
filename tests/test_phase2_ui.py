@@ -124,7 +124,7 @@ class Phase2UiTests(unittest.TestCase):
         self.assertIn("Review", drift.status_text)
         self.assertTrue(drift.review_visible)
         dirty = ui_format.build_toolbar_state("Dirty", "Main", r"D:\Game", 0, drift_count=1, blocked_count=2)
-        self.assertEqual(dirty.status_text, "Cyberpunk 2077: Dirty (1 drift, 0 new, 2 blocked)")
+        self.assertEqual(dirty.status_text, "Cyberpunk 2077: Unmanaged files on game root")
         rows = [
             {"key": "bin/x64/cyberpunk2077.exe", "path": "bin/x64/Cyberpunk2077.exe",
              "status": "runtime_modified", "baseline": True, "blocked": True},
@@ -151,7 +151,7 @@ class Phase2UiTests(unittest.TestCase):
         self.assertIn("Deployed (100 files)", deployed.pill_text)
         self.assertIn("2 drift", deployed.pill_text)
         dirty = ui_format.build_status_strip("Dirty", "Main", r"D:\Game", 0, blocked_count=1)
-        self.assertIn("Dirty (0 drift, 0 new, 1 blocked)", dirty.pill_text)
+        self.assertEqual(dirty.pill_text, "Cyberpunk 2077: Unmanaged files on game root")
         stale = ui_format.build_status_strip(
             "Deployed", "Main", r"D:\Game", 100, baseline_warning="Baseline stale - Refresh Baseline"
         )

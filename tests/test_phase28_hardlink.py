@@ -328,7 +328,8 @@ class Phase28HardlinkTests(unittest.TestCase):
             "Dirty", "Main", str(self.f.game), 0, 0, 0, 0, 0, "",
             status["dirtyReason"],
         )
-        self.assertIn("source_missing", toolbar.status_text)
+        self.assertEqual(toolbar.status_text, "Cyberpunk 2077: Unmanaged files on game root")
+        self.assertNotIn("source_missing", toolbar.status_text)
         self.assertNotIn("source_missing", toolbar.primary_tooltip)
         self.assertTrue(toolbar.primary_tooltip.startswith("They are unresolved files"))
 

@@ -1834,7 +1834,6 @@ def build_toolbar_state(
     drift = int(drift_count or 0)
     new = int(new_count or 0)
     blocked = int(blocked_count or 0)
-    reason = str(dirty_reason or "").strip()
     profile_warning = str(profile_warning or "").strip()
     review_count = drift + new + blocked
     if state == "Clean":
@@ -1899,10 +1898,7 @@ def build_toolbar_state(
             review_visible=bool(review_count),
         )
     if state == "Dirty":
-        parts = [f"{format_int(drift)} drift", f"{format_int(new)} new", f"{format_int(blocked)} blocked"]
-        if reason:
-            parts.append(reason)
-        status_text = f"Cyberpunk 2077: Dirty ({', '.join(parts)})"
+        status_text = "Cyberpunk 2077: Unmanaged files on game root"
         if baseline_warning:
             status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
         tooltip = (
