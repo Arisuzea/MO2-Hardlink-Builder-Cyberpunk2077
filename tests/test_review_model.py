@@ -491,10 +491,16 @@ class ReviewTableModelTests(unittest.TestCase):
 
     def test_ui_followup_wiring_contract_source(self):
         integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
+        dialogs = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        review_dialog = dialogs.split("class ReviewDialog(QDialog):", 1)[1].split("class FormattedDialog", 1)[0]
+        operation_result = dialogs.split("class OperationResultDialog(QDialog):", 1)[1]
         fallback = (PLUGIN / "fallback_tools.py").read_text(encoding="utf-8")
         self.assertIn('("settings", "Settings...", self.open_settings_dialog)', integration)
         self.assertIn("SettingsDialog(self.main_window)", integration)
         self.assertIn("OperationResultDialog(", integration)
+        self.assertNotIn("self.title_label", review_dialog)
+        self.assertIn("self.subtitle_label", review_dialog)
+        self.assertNotIn('_section_label(model.title, self)', operation_result)
         self.assertIn('if not settings["popupEnabled"]:', integration)
         self.assertIn("self._show_result_popup(model)", integration)
         self.assertIn("self._close_result_popup()", integration)

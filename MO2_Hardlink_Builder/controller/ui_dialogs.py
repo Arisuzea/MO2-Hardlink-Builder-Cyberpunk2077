@@ -373,15 +373,6 @@ class ReviewDialog(QDialog):
         self.resize(1180, 720)
         layout = QVBoxLayout(self)
 
-        self.title_label = QLabel(str(getattr(model, "title", "") or "Review"))
-        self.title_label.setProperty("role", "title")
-        font = self.title_label.font()
-        font.setBold(True)
-        if font.pointSize() > 0:
-            font.setPointSize(font.pointSize() + 4)
-        self.title_label.setFont(font)
-        layout.addWidget(self.title_label)
-
         self.subtitle_label = QLabel(str(getattr(model, "subtitle", "") or ""))
         self.subtitle_label.setProperty("role", "status")
         self.subtitle_label.setWordWrap(True)
@@ -1092,7 +1083,6 @@ class OperationResultDialog(QDialog):
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
 
-        layout.addWidget(_section_label(model.title, self))
         subtitle = str(getattr(model, "subtitle", "") or "")
         if subtitle:
             subtitle_label = QLabel(subtitle, self)
