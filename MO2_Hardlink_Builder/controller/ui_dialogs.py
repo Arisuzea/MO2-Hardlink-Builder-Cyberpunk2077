@@ -106,10 +106,10 @@ def action_tooltip(action: str, mode: str = "redeploy") -> str:
         return "Ignore: leave the file on disk; Restore does not touch it."
     if action == "delete":
         if mode == "cleanup":
-            return "Delete: permanently remove selected files from disk after confirmation; baseline and protected files are refused."
+            return "Delete: permanently remove selected files from disk after confirmation; protected paths and rows no longer in the scan are refused."
         if mode == "restore":
             return "Delete: remove the selected game file after confirmation; baseline and protected files are refused."
-        return "Delete: remove selected game files from disk after confirmation; kept-deleted rows do not offer this choice."
+        return "Delete: remove selected game files without a separate confirmation; a baseline row with a verified backup is restored after removal, and kept-deleted rows do not offer this choice."
     if action == "delete_logs":
         return "Clean: delete selected log and ephemeral files from the game folder after confirmation."
     if action == "keep_both":

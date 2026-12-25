@@ -1466,7 +1466,7 @@ def build_cleanup_preview(check: Any, profile_name: str, game_root: Any,
         f"Kept files: {format_int(len(kept))}",
         f"Verify game files: {format_int(len(verify))}",
         "Default actions: kept files stay kept; unclean files move to Overwrite.",
-        "Delete is permanent and never a default; nothing is saved to reports.",
+        "Delete is permanent and never a default; no deleted or replaced file is copied to reports.",
         "Move to Overwrite replaces an existing Overwrite file without a backup.",
     ]
     for label, source in (("Unclean", unclean), ("Kept", kept), ("Verify", verify)):
