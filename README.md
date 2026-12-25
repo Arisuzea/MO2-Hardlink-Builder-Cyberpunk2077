@@ -7,10 +7,10 @@ Version 1.0.0.
 ## How it works
 
 1. Deploy reads the active MO2 profile's enabled mods and the real game folder. A first deploy records the untouched game as the clean baseline. It backs up baselined game files that a mod will replace.
-2. Each mod file is placed in the game folder as an NTFS hardlink where safe. A hardlink is another path to the same file data, so it takes no second copy. Mutable files are copied so the game can write to them without changing the mod source. Overwrite is the highest-priority source.
+2. Each mod file is placed in the game folder as an NTFS hardlink where safe. A hardlink is another path to the same file data, so it takes no second copy. A fallback copy is made only when a hardlink fails. Overwrite is the highest-priority source.
 3. Deploy records every touched path in the profile's deployment record. Generated `archive/pc/mod/modlist.txt` is written to Overwrite and placed in the game root.
 4. While deployed, MO2 launches of the game executable, `REDprelauncher.exe`, and `redMod.exe` are refused. Start the game with `Launch Directly`.
-5. When the game or a launched tool exits, the plugin moves new runtime files to Overwrite and ignores noise-filtered files. It reports edits to deployed copies as drift.
+5. When the game or a launched tool exits, the plugin moves new runtime files to Overwrite and ignores noise-filtered files. It reports edits to deployed files as drift.
 6. `Redeploy` reviews changed mods, load order, or runtime files and updates only differences from the current deployment. `Restore` removes deployed links, restores verified backups, captures untracked files, and prunes empty non-baseline folders. `Clean-up Baseline` handles leftover files in a clean game root by moving them to Overwrite, remembering them as kept, or deleting them permanently.
 
 **Terms used in this guide**
@@ -19,16 +19,16 @@ Version 1.0.0.
 - **Hardlink**: a second path to the same file data on an NTFS volume. Editing through either path edits the same bytes.
 - **Overwrite**: the mod folder named `Overwrite` in MO2. The plugin reads it as the highest priority source during Deploy.
 - **Clean baseline**: the recorded vanilla game files and game executable fingerprint. Restore uses it to tell original files apart from files created later.
-- **Deployment**: the links, copies, vanilla backups, and archive modlist output recorded for the current profile.
+- **Deployment**: the links, fallback copies, vanilla backups, and generated archive modlist output recorded for the current profile.
 
 ## Requirements
 
 - Windows with NTFS, and Mod Organizer 2 managing Cyberpunk 2077.
 - The game folder and MO2 mods folder on the same NTFS volume. Hardlinks do not cross volumes. The plugin refuses deployment during preflight when the volume check fails.
-- Close the game and REDmod before Deploy, Redeploy, Restore, Clean-up, Refresh, or Dry Run. Those actions refuse while `Cyberpunk2077.exe` or `redMod.exe` is running. Close launchers too; the plugin does not check launcher processes.
+- Close the game and REDmod before every action. Deploy, Redeploy, Dry Run, Clean-up, and Refresh refuse while `Cyberpunk2077.exe` or `redMod.exe` is running. Restore does not check for running processes, so close the game and REDmod yourself. Close launchers too; the plugin does not check launcher processes.
 - No active REDmod mods in the profile. An active mod with `info.json` in its root blocks Deploy. Deactivate it first.
 - Active and enabled mods are read from the selected MO2 profile. Disabled mods are ignored. Separators are counted and skipped.
-- Free disk space for backup sizes, generated modlist size, and copy-mode files. Deploy needs those sizes plus 1 GiB free. Insufficient space blocks with `Insufficient free space: need <bytes> bytes, have <bytes>.`
+- Free disk space for backup sizes, the generated modlist size, and 1 GiB of headroom. Deploy's check adds backups and generated modlist output to that 1 GiB. Fallback copy sizes are not included. Insufficient space blocks with `Insufficient free space: need <bytes> bytes, have <bytes>.`
 
 ## Install
 
@@ -36,7 +36,7 @@ Version 1.0.0.
 2. Place the `MO2_Hardlink_Builder` folder from the release zip there, keeping its contents.
 3. Start or restart MO2.
 4. On MO2's main toolbar, find the plugin button normally labeled `Deploy`, with a separate `Redeploy` button beside it. It is not in the Cyberpunk 2077 executable dropdown.
-5. If the toolbar cannot load, use the plugin entries under MO2's `Tools` menu for Deploy, Restore, and Settings. The toolbar dropdown holds the remaining actions.
+5. If the toolbar cannot load, use the plugin entries under MO2's `Tools` menu for Deploy, Restore, and Settings. When the toolbar loads, its dropdown holds the remaining actions.
 
 The release zip contains the plugin folder, `LICENSE`, and `README.md`. No Python packages are needed.
 
@@ -60,20 +60,20 @@ The release zip contains the plugin folder, `LICENSE`, and `README.md`. No Pytho
 - If the clean baseline is missing and no deployment record exists, Deploy captures the current game as the clean baseline before writing.
 - Captures the game executable fingerprint: file version, size, and modification time. If it changes later, for example after a game update, baseline checks become stale and automatic sweeps stop instead of risking vanilla files.
 - Backs up a baselined game file that a mod will replace. It stores the original under the plugin state, not in Overwrite.
-- Places mod files with hardlinks where safe, using copies for mutable files such as settings and databases. If a hardlink fails, Deploy falls back to a copy and reports it in the result.
+- Places mod files with hardlinks where safe, including settings and database files. If a hardlink fails, Deploy falls back to a copy and reports it in the result.
 - Produces `archive/pc/mod/modlist.txt` from the highest-priority active mod that provides it at `archive/pc/mod/modlist.txt` or `root/archive/pc/mod/modlist.txt`; otherwise from a user-written Overwrite copy; otherwise generates it from the active archive load order. It writes the result to Overwrite and copies it to the game root. A differing Overwrite file is moved to `reports/recovery-<stamp>/overwrite-modlist.txt` first.
 - Treats Overwrite as the highest priority mod. Files already in Overwrite are included in the deployment plan.
 
 ## While Deployed
 
-Review the toolbar status strip. `Cyberpunk 2077: Clean` means nothing is deployed. `Cyberpunk 2077: Deployed` or `Cyberpunk 2077: Deployed (N files)` means links are in place, with counts such as `pending mod changes`, `drift`, `new`, `blocked`, and `Review` when present. `Dirty` means review is needed for drift, new files, blocked rows, or an incomplete operation. `Interrupted` means the previous operation did not finish. `Deploying`, `Restoring`, and `Working` appear while an operation runs. Close the game and run `Restore` to recover from an interrupt. State is saved per MO2 profile. While deployed, the main toolbar button is `Restore`. When shown on the strip, `Undo Deploy` and `Restore to Clean` open the same Restore flow. A `Review (N)` button appears when drift, new files, or blocked rows need attention. Baseline staleness shows `Cyberpunk 2077: Blocked · <reason>`.
+Review the toolbar status strip. `Cyberpunk 2077: Clean` means nothing is deployed. `Cyberpunk 2077: Deployed` or `Cyberpunk 2077: Deployed (N files)` means links are in place, with counts such as `pending mod changes`, `drift`, `new`, `blocked`, and `Review` when present. `Dirty` means review is needed for drift, new files, or blocked rows. `Interrupted` means the previous operation did not finish. `Deploying`, `Restoring`, and `Working` appear while an operation runs. Close the game and run `Restore` to recover from an interrupt. State is saved per MO2 profile. While deployed, the main toolbar button is `Restore`. When shown on the strip, `Undo Deploy` and `Restore to Clean` open the same Restore flow. A `Review (N)` button appears when drift, new files, or blocked rows need attention. Baseline staleness shows `Cyberpunk 2077: Blocked · <reason>`.
 
 **Runtime files on game exit and tool exit**
 
 - New regular files not in the clean baseline, deployment record, or kept list are moved to Overwrite, preserving their relative path.
-- Logs, crash dumps, temporary files, SQLite journals, and configured filter paths are ignored during normal Deploy and runtime sweeps. They stay where they are until Restore handles them. To manage one sooner, remove its matching pattern from the filter and run Clean-up.
+- Logs, crash dumps, temporary files, SQLite journals, and configured filter paths are ignored during normal Deploy and runtime sweeps. They stay where they are until Restore handles them. To manage a file filtered only by a user-added pattern sooner, remove that pattern and run Clean-up. Built-in rules always apply and cannot be removed.
 - If a new file sits at a path owned by an enabled mod, the sweep leaves it in place and reports a pending mod collision. Resolve it during Redeploy.
-- A file that already exists at the same path in Overwrite is replaced by the captured file without a backup. Sweeps run at plugin startup after a crash, when `Launch Directly` exits, and on finished-run notifications. An allowed MO2 launch creates a run session whose exit schedules an exit sweep when the profile is deployed.
+- A file that already exists at the same path in Overwrite is replaced by the captured file without a backup. Sweeps run at every MO2 startup, when `Launch Directly` exits, and on finished-run notifications while the profile is `Deployed` or `Dirty`. An allowed MO2 launch creates a run session whose exit schedules an exit sweep.
 
 **Refresh Clean Baseline**
 
@@ -90,8 +90,8 @@ Use the toolbar dropdown's `Refresh Clean Baseline...` only when all mod links a
 
 1. Close the game and REDmod. Change mods, load order, or mod files.
 2. Click `Redeploy`. The `Redeploy Review` opens if there are file changes or conflict rows.
-3. Resolve every `External Changes` row. The default actions are `Overwrite` for changed runtime files and `Reuse Staged File` for deleted runtime files. Other available actions depend on the row: `Keep Deleted`, `Move to Overwrite`, `Ignore`, or `Delete`.
-4. Click `Apply / Redeploy`. The result reports only changed files, or shows an error row with a reason. `Reuse Staged File` puts back the previously staged copy. `Overwrite` replaces the game file with the current winning mod file. `Move to Overwrite` captures the game file rather than discarding it and replaces an existing Overwrite file without a backup. `Ignore` remembers its current size and modification time and leaves it alone until it changes again. `Delete` permanently removes the game file, asks for confirmation, and saves no copy to `reports/`.
+3. Resolve every `External Changes` row. Defaults are `Overwrite` for changed runtime files, `Reuse Staged File` for deleted runtime files, `Move to Overwrite` for `Staging source missing` and ordinary unmanaged files, and `Ignore` for `Logs & Ephemeral`, baseline, protected, and read-only new rows. A row offers only its available actions, such as `Keep Deleted`, `Move to Overwrite`, `Ignore`, or `Delete`.
+4. Click `Apply / Redeploy`. The result reports only changed files, or shows an error row with a reason. `Reuse Staged File` restores the mod's staged file and backs up a replaced game copy under `reports/`. `Overwrite` copies the runtime game file over the mod's staged file, saves the old staged file under `reports/`, and redeploys it. `Move to Overwrite` captures the game file rather than discarding it and replaces an existing Overwrite file without a backup. `Ignore` remembers its current size and modification time and leaves it alone until it changes again. `Delete` removes the game file without saving a copy to `reports/`; a `Staging source missing` baseline row with a verified backup has that backup restored to the game path. Redeploy does not ask a separate confirmation when you apply a row's `Delete`; only its bulk `Delete` button prompts `Apply Delete to <n> selected row(s)?`.
 5. `Delete` is never a default and is disabled for protected paths. Protected game paths are `bin/x64/Cyberpunk2077.exe`, `archive/pc/content/`, and `r6/cache/`. The engine also refuses to delete them.
 
 **External Changes rules**
@@ -120,7 +120,7 @@ If Restore finishes with blocked rows, fix the reported path or restore the orig
 
 `Clean-up Baseline...` lists regular files that block a `Clean` profile: files outside the vanilla baseline, any unkept file in mod-only locations even when listed in the baseline, plus kept files for review. Changed or missing baselined vanilla files appear as report-only rows. A `Clean` profile with blocking files shows `Unclean baseline:` on Deploy. Clean-up lets you resolve them without deploying. Clean-up is enabled only while the profile is `Clean`.
 
-**Warning:** `Delete` permanently removes the selected game files, asks for confirmation, and saves no copy. It is never the default. `Move to Overwrite` replaces any existing file at the same path in Overwrite without a backup. Nothing from Clean-up is copied to `reports/`. Moving mod files into Overwrite is not a cleanup: Overwrite has the highest priority, so the next Deploy will place those files unless you remove or change them.
+**Warning:** `Delete` permanently removes the selected game files. If any selected row is `Delete`, the confirmation says the delete is permanent and cannot be undone. `Delete` is never the default. `Move to Overwrite` replaces any existing file at the same path in Overwrite without a backup. No deleted or replaced file is copied to `reports/`; the operation report is still saved there. Moving mod files into Overwrite is not a cleanup: Overwrite has the highest priority, so the next Deploy will place those files unless you remove or change them.
 
 1. Close the game and REDmod. The profile must be `Clean`, with no deployment record, journal, or active run session.
 2. Open `Clean-up Baseline...`. Review the `Clean-up Baseline` preview.
@@ -151,8 +151,9 @@ Clean-up never adds baseline entries. It removes a baseline entry for a file it 
 - `Open State Folder` and `Open Game Root`: open those folders in Explorer.
 - `Settings...`: opens plugin interface preferences.
 - `Last Operation Report...`: shows the latest record or sweep details.
-- `Launch Directly` and normal MO2 launch protection apply while the profile is not `Clean`. MO2 launches of `Cyberpunk2077.exe`, `REDprelauncher.exe`, and `redMod.exe` are refused in that state, as described under First Deploy. An allowed launch of another tool records a run session and schedules an exit sweep.
-- If the toolbar buttons do not appear, the fallback entries in `Tools` open Deploy, Restore, and Settings dialogs. Use the toolbar dropdown for actions not listed there.
+- Normal MO2 launch protection applies while the profile is not `Clean`. MO2 launches of `Cyberpunk2077.exe`, `REDprelauncher.exe`, and `redMod.exe` are refused in that state, as described under First Deploy. An allowed launch of another tool records a run session and schedules an exit sweep.
+- `Launch Directly` works only while the profile is `Deployed`; otherwise it shows `Deploy the profile first, then use Launch Directly.`
+- If the toolbar buttons do not appear, the fallback entries in `Tools` open Deploy, Restore, and Settings dialogs. When the toolbar is present, use its dropdown for actions not listed there.
 
 ## Noise Filter
 
@@ -160,7 +161,7 @@ Clean-up never adds baseline entries. It removes a baseline entry for a file it 
 
 Built-in rules always apply, even when the file is empty: `*.log`, `*.log.*`, `*.previous.log`, `*.dmp`, `crash_log_*`, `*.tmp`, `*.sqlite3-journal`, `*.sqlite3-wal`, `*.sqlite3-shm`, `desktop.ini`, `thumbs.db`, and the folders `r6/logs/`, `red4ext/logs/`, `engine/cache/`, `bin/x64/plugins/cyber_engine_tweaks/logs/`, and `bin/x64/plugins/advancedcrashreporter/reports/`.
 
-Filtered files are excluded from Deploy plans, baseline capture, Overwrite deployment, runtime and exit sweeps, and Clean-up scans. Filters do not apply to Restore: Restore moves new files, including log noise, to Overwrite. Filters also do not delete existing files. Removing a pattern later does not move an existing ignored file by itself; the file becomes visible to later Deploy, sweep, or Clean-up scans. Restore always scans without the filter.
+Filtered files are excluded from Deploy plans, baseline capture, Overwrite deployment, runtime and exit sweeps, and untracked-file checks. Clean-up lists mod-only paths regardless of the filter and applies the filter only to untracked files outside mod-only locations. Filters do not apply to Restore: Restore moves new files, including log noise, to Overwrite. Filters also do not delete existing files. Removing a user-added pattern later can make matching untracked files outside mod-only locations visible to later scans. Built-in rules cannot be removed.
 
 ## Troubleshooting
 
@@ -212,7 +213,7 @@ Each entry gives a message you may see, what it means, and what to do. Open `Las
 - `<n> vanilla backup(s) were retained because the target was occupied.`: Restore could not put a backup back because its target is not a usable file. Rename the blocking folder or junction, then run `Restore` again.
 - `<n> runtime file(s) could not be moved to overwrite.`: capture hit a locked or invalid path. Check the report, close the game, and retry after fixing the named path.
 - `Runtime capture is skipped: clean baseline is stale (<reason>).` or `Runtime capture is skipped: clean baseline is missing.`: Restore skipped the sweep to protect vanilla data. Restore first, then refresh the baseline from a verified clean root.
-- `Runtime cleanup sweep and folder cleanup were skipped because the clean baseline is missing or stale.` or `Runtime cleanup sweep and folder cleanup were skipped because the cleanup sweep was skipped.`: both runtime capture and empty-folder pruning were skipped. Finish `Restore`, refresh the baseline from a verified clean root, then retry.
+- `Runtime cleanup sweep and folder cleanup were skipped because the baseline is missing or stale.` or `Runtime cleanup sweep and folder cleanup were skipped because the cleanup sweep was skipped.`: both runtime capture and empty-folder pruning were skipped. Finish `Restore`, refresh the baseline from a verified clean root, then retry.
 - `Folder cleanup was skipped because the clean baseline is missing or stale.`: empty-folder pruning was skipped for the same reason. Restore and refresh before trying again.
 
 **Launch and runtime status**
@@ -229,6 +230,8 @@ Each entry gives a message you may see, what it means, and what to do. Open `Las
 - `<n> active archive(s) are not listed in the archive modlist: <paths>` or `<n> archive modlist line(s) name archives that are not active/present.`: a custom modlist disagrees with the active load order. Edit that modlist, or remove it so Deploy can generate one, then run `Redeploy`.
 - `<n> active mod folder(s) are missing; see details.` or `Some mod folders could not be fully scanned; see details.`: an enabled mod directory is absent, or a folder cannot be read. Reinstall the mod, fix permissions, or disable it, then preview again.
 - `An existing deployment is present. Deploy will restore it before deploying again.` or `The previous operation is incomplete. Restore before deploying again.`: informational preview warnings. The first means Deploy will restore first; the second means you should run `Restore` before continuing.
+- `Could not read the active profile or game root: <error>`: the active profile, mods folder, or game path could not be read. Select a valid profile, fix the managed game path or permissions, restart MO2 if needed, then retry.
+- `The operation reported an internal error. Open Last Operation Report for details.`: the operation returned structured data instead of readable error text. Open `Last Operation Report...` and `Open State Folder`, fix the named path, permission, or lock, then retry.
 - `No operation report is available yet.`: no operation has been recorded for this profile. Close the dialog; this is not an error.
 - `The operation failed without an error message.`: the operation failed without returning a readable exception. Open `Last Operation Report...` and `Open State Folder` to inspect the state before retrying.
 - `Open State Folder` or `Open Game Root`: the folder could not be created or opened. Read the operating-system text in the dialog, fix its path or permissions, then retry. `Open State Folder` creates the profile state folder when it is missing.
@@ -238,8 +241,8 @@ Each entry gives a message you may see, what it means, and what to do. Open `Las
 ## Risk and Recovery Notes
 
 - Keep the mod source files. A deployed hardlink shares file data with the mod source. Editing a hardlinked mod file in place also changes the source. Redeploy places changed source files and reports runtime edits before overwriting them.
-- Use `Redeploy` instead of editing linked files in the game root. Using the game to save configuration that was deployed as a copy changes only the game copy; the plan reports `Runtime modified` and asks what to do.
-- Vanilla backups stay under the plugin state folder while deployed. Restore restores them, then removes the old deployment records only when the operation completes safely. Reconcile recovery copies, overwrite-modlist replacements, runtime sync copies, and retained backups stay under the plugin state's `reports` folder in timestamped subfolders. Clean-up saves no copy in `reports`.
+- Use `Redeploy` instead of editing linked files in the game root. A hardlinked file shares file data with the mod source, so changing it also changes that source. If Deploy fell back to a copy, only the game copy changes. `Redeploy` compares the game and source state before updating the deployment.
+- Vanilla backups stay under the plugin state folder while deployed. Restore restores them, then removes the old deployment records only when the operation completes safely. Reconcile recovery copies, overwrite-modlist replacements, runtime deleted/replaced/backup files, and retained backups stay under the plugin state's `reports` folder in `reconcile-recovery-<stamp>`, `recovery-<stamp>`, `runtime-deleted-<stamp>`, `runtime-replaced-<stamp>`, `runtime-backup-<stamp>`, and `retained-backups-<stamp>` subfolders. Clean-up saves no file copy in `reports/`.
 - The plugin state lives under MO2's plugin data folder in `MO2_Hardlink_Builder/<profile>`. `Open State Folder` shows the exact path. It contains the baseline, deployment record, backups, journals, reports, kept files, and optional external rules.
 - Do not delete or edit the state folder manually, and do not run game verification while deployed. Restore first.
 - Close MO2 while an operation is running only when unavoidable. On the next start the plugin detects an interrupted operation and blocks deployment until you restore. Restore is safe to run again after fixing what blocked it.
