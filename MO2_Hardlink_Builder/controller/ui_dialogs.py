@@ -54,11 +54,14 @@ from .domains import DOMAINS, LOGS_EPHEMERAL
 from .external_rules import format_rule_lines, load_rules, parse_rule_lines, save_rules
 from .review_model import (
     ACTION_COLUMN,
+    CANCEL_TOOLTIP,
+    CLEANUP_TOOLTIP,
     COLUMNS,
     DEFAULT_BULK_SCOPE,
     STATE_CHIPS,
     ReviewTableData,
     chip_label,
+    chip_tooltip,
     is_editable_column,
     overview_fields,
 )
@@ -164,6 +167,8 @@ class ReviewTableModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=DISPLAY_ROLE):
         if role == DISPLAY_ROLE and orientation == HORIZONTAL:
             return self.data_obj.header(section)
+        if role == TOOLTIP_ROLE and orientation == HORIZONTAL:
+            return self.data_obj.header_tooltip(section)
         return None
 
     def data(self, index, role=DISPLAY_ROLE):
@@ -179,7 +184,7 @@ class ReviewTableModel(QAbstractTableModel):
             r = self.data_obj.row_for_index(row)
             return self.data_obj.action(r) if r is not None else None
         if role == TOOLTIP_ROLE:
-            return self.data_obj.tooltip(row)
+            return self.data_obj.tooltip(row, column)
         if role == USER_ROLE:
             r = self.data_obj.row_for_index(row)
             return str(r.get("key")) if r is not None else None
@@ -364,6 +369,7 @@ class ReviewDialog(QDialog):
         layout.addWidget(self.warnings_label)
 
         self.cleanup_button = QPushButton("Clean up...", self)
+        self.cleanup_button.setToolTip(CLEANUP_TOOLTIP)
         self.cleanup_button.clicked.connect(self._request_cleanup)
         self.cleanup_button.setVisible(bool(getattr(model, "offer_cleanup", False)))
         layout.addWidget(self.cleanup_button)
@@ -372,6 +378,7 @@ class ReviewDialog(QDialog):
         filters = QHBoxLayout(self.filter_bar)
         filters.setContentsMargins(0, 0, 0, 0)
         self.all_chip = QPushButton("All", self)
+        self.all_chip.setToolTip(chip_tooltip("All"))
         self.all_chip.setCheckable(True)
         self.all_chip.setChecked(True)
         self.all_chip.clicked.connect(lambda checked=False: self._chip_clicked("All", bool(checked)))
@@ -379,6 +386,7 @@ class ReviewDialog(QDialog):
         self.chips = {}
         for name in STATE_CHIPS:
             chip = QPushButton(str(name), self)
+            chip.setToolTip(chip_tooltip(name))
             chip.setCheckable(True)
             chip.clicked.connect(lambda checked=False, n=name: self._chip_clicked(n, bool(checked)))
             filters.addWidget(chip)
@@ -482,10 +490,12 @@ class ReviewDialog(QDialog):
         self.footer_label.setWordWrap(True)
         footer_row.addWidget(self.footer_label, 1)
         self.cancel_button = QPushButton("Cancel", self)
+        self.cancel_button.setToolTip(CANCEL_TOOLTIP)
         self.cancel_button.clicked.connect(self.reject)
         footer_row.addWidget(self.cancel_button)
         fallback_label = "Restore" if self.mode == "restore" else ("Clean Up" if self.mode == "cleanup" else "Apply")
         self.apply_button = QPushButton(str(model.confirm_label or fallback_label), self)
+        self.apply_button.setToolTip(self.data.apply_tooltip())
         self.apply_button.clicked.connect(self._apply)
         footer_row.addWidget(self.apply_button)
         layout.addLayout(footer_row)

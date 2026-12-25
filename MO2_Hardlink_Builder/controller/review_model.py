@@ -18,10 +18,56 @@ ACTION_COLUMN = 4
 STATE_CHIPS = ("To fix", "New", "Conflicts", "Kept", "Blocked")
 DEFAULT_BULK_SCOPE = "selected"
 EDITABLE_COLUMNS = (ACTION_COLUMN,)
+HEADER_TOOLTIPS = {
+    "File": "Game-root path of the file.",
+    "Mod": "Mod or owner that supplies the file.",
+    "Status": "What the scan found for the file.",
+    "Size": "Size of the file.",
+}
+ACTION_HEADER_TOOLTIPS = {
+    "deploy": "What Deploy plans to do with the file.",
+    "restore": "What Restore will do with the file.",
+    "cleanup": "What Clean-up will do with the file.",
+    "redeploy": "What Redeploy will do with the file.",
+    "reconcile": "What Redeploy will do with the file.",
+}
+CHIP_TOOLTIPS = {
+    "All": "Show every row.",
+    "To fix": "Show rows that need a decision or repair.",
+    "New": "Show new files found in the game folder.",
+    "Conflicts": "Show rows with conflicting files.",
+    "Kept": "Show files marked kept in Clean-up.",
+    "Blocked": "Show rows that cannot be changed.",
+}
+CANCEL_TOOLTIP = "Close this window without changing any files."
+CLEANUP_TOOLTIP = "Open Clean-up to review and remove unclean files."
+APPLY_TOOLTIPS = {
+    "deploy": "Deploy the planned files into the game root.",
+    "restore": "Apply the selected actions and restore the game root to Clean.",
+    "cleanup": "Apply the selected Clean-up actions after confirmation.",
+    "redeploy": "Apply the selected actions and redeploy the changed files.",
+    "reconcile": "Apply the selected actions and redeploy the changed files.",
+    "dry_run": "Continue with the previewed deployment plan.",
+}
+DEPLOY_ACTION_TOOLTIPS = {
+    "hardlink": "Deploy will hardlink this file into the game root.",
+    "copy": "Deploy will copy this file into the game root.",
+    "back up": "Deploy will back up the vanilla file before changing it.",
+    "generate": "Deploy will generate this file in overwrite/ and copy it to the game root.",
+}
 
 
 def chip_label(text) -> str:
     return str(text).replace("&", "&&")
+
+
+def chip_tooltip(name) -> str:
+    return CHIP_TOOLTIPS.get(str(name), "")
+
+
+def _sentence(text) -> str:
+    text = str(text or "").strip()
+    return text if text.endswith(".") else text + "."
 
 
 def is_editable_column(column) -> bool:
@@ -142,6 +188,17 @@ class ReviewTableData:
         if 0 <= column < len(self.columns):
             return self.columns[column]
         return ""
+
+    def header_tooltip(self, column):
+        name = self.header(column)
+        if name == "Action":
+            return ACTION_HEADER_TOOLTIPS.get(
+                self.mode, "What will happen to the file when you apply."
+            )
+        return HEADER_TOOLTIPS.get(name, "")
+
+    def apply_tooltip(self):
+        return APPLY_TOOLTIPS.get(self.mode, "Apply the selected actions to the game root.")
 
     def row_by_key(self, key):
         key = str(key)
@@ -375,20 +432,39 @@ class ReviewTableData:
             )
         return ""
 
-    def tooltip(self, row_index):
-        row = self.row_for_index(row_index)
-        if row is None:
-            return ""
-        path = str(row.get("path") or row.get("key") or "File")
-        if self.mode == "deploy":
-            action = self.action_label(row) or "Planned"
-            return f"{path}: {action}."
+    def _status_tooltip(self, row):
         status = _plain_status(row)
         if not choices_for(row, self.mode):
             if row.get("blockedReason"):
-                return f"{path} is {status.lower()}: {row.get('blockedReason')}."
-            return f"{path} is {status.lower()} and needs no action."
-        return f"{path} is {status.lower()}; {self.consequence(row).lower()}."
+                return _sentence(f"This file is {status.lower()}: {row.get('blockedReason')}")
+            return _sentence(f"This file is {status.lower()} and needs no action")
+        return _sentence(f"This file is {status.lower()}; {self.consequence(row).lower()}")
+
+    def _action_tooltip(self, row):
+        if self.mode == "deploy":
+            action = self.action_label(row)
+            if not action:
+                return "Deploy will not change this file."
+            return DEPLOY_ACTION_TOOLTIPS.get(
+                action.lower(), _sentence(f"Deploy will {action.lower()} this file")
+            )
+        if self.mode == "cleanup":
+            return _sentence(self.consequence(row))
+        return _sentence(self._consequence_text(row))
+
+    def tooltip(self, row_index, column=None):
+        row = self.row_for_index(row_index)
+        if row is None:
+            return ""
+        if column is not None:
+            if column == self.action_column:
+                return self._action_tooltip(row)
+            if self.mode != "deploy" and column == 2:
+                return self._status_tooltip(row)
+            return ""
+        if self.mode == "deploy":
+            return self._action_tooltip(row)
+        return self._status_tooltip(row)
 
     def action_choices(self, row_index):
         row = self.row_for_index(row_index)

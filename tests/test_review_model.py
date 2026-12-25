@@ -127,13 +127,91 @@ class ReviewTableModelTests(unittest.TestCase):
         ])
         self.assertEqual(data.column_count(), 5)
         self.assertEqual(data.cell(0, 4), "Overwrite")
-        self.assertIn("r6/config/a.ini is runtime modified", data.tooltip(0))
+        self.assertIn("runtime modified", data.tooltip(0).lower())
+        self.assertNotIn("r6/config/a.ini", data.tooltip(0))
         self.assertTrue(data.tooltip(0).endswith("."))
         self.assertNotIn("What happened:", data.tooltip(0))
         detail = data.consequence_detail(data.row_for_index(2))
         self.assertIn("Legacy rule:", detail)
         self.assertIn("Keep Deleted -> Overwrite (modified)", detail)
         self.assertIn("capture to overwrite", data.tooltip(1).lower())
+
+    def test_preview_tooltips_cover_headers_chips_cells_and_buttons_without_paths(self):
+        from controller import review_model
+
+        samples = {
+            "restore": [
+                {"key": "r6/config/edit.ini", "path": "r6/config/edit.ini",
+                 "status": "runtime_modified", "method": "copy"},
+                {"key": "r6/config/new.ini", "path": "r6/config/new.ini",
+                 "status": "new_unmanaged"},
+                {"key": "r6/cache/base.bin", "path": "r6/cache/base.bin",
+                 "status": "blocked", "blocked": True, "blockedReason": "Protected game file"},
+            ],
+            "redeploy": [
+                {"key": "r6/config/edit.ini", "path": "r6/config/edit.ini",
+                 "status": "runtime_modified", "method": "copy"},
+                {"key": "r6/config/new.ini", "path": "r6/config/new.ini",
+                 "status": "new_unmanaged"},
+                {"key": "archive/pc/mod/a.archive", "path": "archive/pc/mod/a.archive",
+                 "status": "pending_mod_collision", "blocked": True},
+            ],
+            "cleanup": [
+                {"key": "r6/config/kept.ini", "path": "r6/config/kept.ini",
+                 "status": "kept", "size": 3},
+                {"key": "r6/config/unclean.ini", "path": "r6/config/unclean.ini",
+                 "status": "unclean", "size": 7},
+                {"key": "r6/config/check.ini", "path": "r6/config/check.ini",
+                 "status": "verify", "size": 1},
+            ],
+            "deploy": [
+                {"key": "r6/config/link.ini", "path": "r6/config/link.ini",
+                 "mod": "ModA", "deploy_action": "Hardlink"},
+                {"key": "r6/config/copy.ini", "path": "r6/config/copy.ini",
+                 "mod": "ModA", "deploy_action": "Copy"},
+                {"key": "bin/x64/vanilla.dll", "path": "bin/x64/vanilla.dll",
+                 "mod": "Vanilla", "deploy_action": "Back up"},
+                {"key": "archive/pc/mod/modlist.txt", "path": "archive/pc/mod/modlist.txt",
+                 "mod": "Generated", "deploy_action": "Generate"},
+            ],
+        }
+        for mode, rows in samples.items():
+            data = ReviewTableData(rows, mode=mode)
+            paths = [row["path"] for row in rows]
+            for column in range(data.column_count()):
+                header = data.header_tooltip(column)
+                self.assertTrue(header.endswith("."), (mode, column, header))
+                self.assertNotIn(". ", header)
+                for path in paths:
+                    self.assertNotIn(path, header)
+            self.assertTrue(data.apply_tooltip().endswith("."))
+            self.assertNotIn(". ", data.apply_tooltip())
+            for index, path in enumerate(paths):
+                if mode == "deploy":
+                    status_tip = ""
+                else:
+                    status_tip = data.tooltip(index, 2)
+                    self.assertTrue(status_tip.endswith("."), (mode, index, status_tip))
+                    self.assertNotIn(path, status_tip)
+                    self.assertNotIn(". ", status_tip)
+                action_tip = data.tooltip(index, data.action_column)
+                self.assertTrue(action_tip.endswith("."), (mode, index, action_tip))
+                self.assertNotIn(path, action_tip)
+                self.assertNotIn(". ", action_tip)
+                for column in range(data.column_count()):
+                    if column in (2, data.action_column):
+                        continue
+                    self.assertEqual(data.tooltip(index, column), "")
+            if mode != "deploy":
+                self.assertTrue(data.tooltip(0).endswith("."))
+                self.assertNotIn(paths[0], data.tooltip(0))
+        for name in ("All",) + tuple(review_model.STATE_CHIPS):
+            tip = review_model.chip_tooltip(name)
+            self.assertTrue(tip.endswith("."), (name, tip))
+            self.assertNotIn(". ", tip)
+        for tip in (review_model.CANCEL_TOOLTIP, review_model.CLEANUP_TOOLTIP):
+            self.assertTrue(tip.endswith("."))
+            self.assertNotIn(". ", tip)
 
     def test_cleanup_kept_rows_default_keep_filter_and_delete_is_never_default(self):
         from controller.review_state import choices_for, default_action, initial_default
@@ -300,6 +378,13 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("self.setWindowState(self.windowState() | WINDOW_MAXIMIZED)", source)
         self.assertIn('ReviewActionDelegate(self.data, self._ui_settings["actionMenuMinWidth"], self)', source)
         self.assertIn("self.table.clicked.connect(self._on_cell_clicked)", source)
+        self.assertIn("self.data_obj.header_tooltip(section)", source)
+        self.assertIn("self.data_obj.tooltip(row, column)", source)
+        self.assertIn('self.cleanup_button.setToolTip(CLEANUP_TOOLTIP)', source)
+        self.assertIn('self.all_chip.setToolTip(chip_tooltip("All"))', source)
+        self.assertIn("chip.setToolTip(chip_tooltip(name))", source)
+        self.assertIn("self.cancel_button.setToolTip(CANCEL_TOOLTIP)", source)
+        self.assertIn("self.apply_button.setToolTip(self.data.apply_tooltip())", source)
         self.assertIn("self.table.edit(index)", source)
         self.assertIn("editors[-1].showPopup()", source)
         self.assertIn("editor.setMaxVisibleItems(max(1, len(choices)))", source)
