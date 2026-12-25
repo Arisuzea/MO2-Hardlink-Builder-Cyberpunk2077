@@ -410,6 +410,49 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertEqual(bad["actionMenuMinWidth"], 1600)
         self.assertTrue(normalize_ui_settings({"popupEnabled": "on"})["popupEnabled"])
 
+    def test_redeploy_delete_confirmation_counts_deleted_and_restored(self):
+        rows = [
+            {"key": "r6/new.ini", "path": "r6/new.ini", "status": "new_unmanaged", "method": "hardlink"},
+            {"key": "archive/pc/content/base.archive", "path": "archive/pc/content/base.archive",
+             "status": "srcdeleted", "method": "hardlink", "baseline": True, "backup": "ok"},
+        ]
+        data = ReviewTableData(rows, mode="reconcile")
+        self.assertIsNone(data.delete_confirmation_text())
+        self.assertTrue(data.set_action_by_key("r6/new.ini", "delete"))
+        self.assertEqual(
+            data.delete_confirmation_text(),
+            "Confirm Redeploy: 1 file(s) set to Delete. 1 will be deleted permanently.",
+        )
+        self.assertTrue(data.set_action_by_key("archive/pc/content/base.archive", "delete"))
+        self.assertEqual(
+            data.delete_confirmation_text(),
+            "Confirm Redeploy: 2 file(s) set to Delete. 1 will be deleted permanently. "
+            "1 baseline file(s) will be restored from a vanilla backup instead: "
+            "archive/pc/content/base.archive.",
+        )
+
+    def test_redeploy_bulk_delete_confirmation_matches_per_row(self):
+        rows = [
+            {"key": "r6/new.ini", "path": "r6/new.ini", "status": "new_unmanaged", "method": "hardlink"},
+            {"key": "archive/pc/content/base.archive", "path": "archive/pc/content/base.archive",
+             "status": "srcdeleted", "method": "hardlink", "baseline": True, "backup": "ok"},
+        ]
+        bulk = ReviewTableData(rows, mode="reconcile")
+        self.assertEqual(bulk.apply_bulk([0, 1], "delete"), 2)
+        per_row = ReviewTableData(rows, mode="reconcile")
+        per_row.set_action_by_key("r6/new.ini", "delete")
+        per_row.set_action_by_key("archive/pc/content/base.archive", "delete")
+        self.assertEqual(bulk.delete_confirmation_text(), per_row.delete_confirmation_text())
+
+    def test_redeploy_apply_confirms_delete_before_accepting(self):
+        source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")
+        apply_block = source.split("def _apply(self):")[1].split("\n    def ")[0]
+        self.assertIn("self.mode in (\"reconcile\", \"redeploy\")", apply_block)
+        self.assertIn("self.data.delete_confirmation_text()", apply_block)
+        self.assertIn('_confirm(self, "Confirm Redeploy", text)', apply_block)
+        self.assertIn('("Delete", "delete", False)', source)
+        self.assertIn('("Clean", "delete_logs", False)', source)
+
 
 if __name__ == "__main__":
     unittest.main()

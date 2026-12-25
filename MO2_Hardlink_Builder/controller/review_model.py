@@ -459,6 +459,27 @@ class ReviewTableData:
                 counts[domain] += 1
         return counts
 
+    def delete_confirmation_text(self):
+        if self.mode not in ("reconcile", "redeploy"):
+            return None
+        total = deleted = 0
+        restored = []
+        for row in self.rows:
+            if effective_action(row, self.state.resolutions.get(str(row.get("key")))) != "delete":
+                continue
+            total += 1
+            if row.get("baseline") and row.get("backup") == "ok":
+                restored.append(str(row.get("path") or row.get("key") or ""))
+            else:
+                deleted += 1
+        if not total:
+            return None
+        text = f"Confirm Redeploy: {total} file(s) set to Delete. {deleted} will be deleted permanently."
+        if restored:
+            text += (f" {len(restored)} baseline file(s) will be restored from a vanilla backup instead: "
+                     + ", ".join(restored) + ".")
+        return text
+
     def summary_counts(self, indices=None):
         source = [self.row_for_index(idx) for idx in (range(len(self.rows)) if indices is None else indices)]
         rows = [row for row in source if row is not None]

@@ -125,7 +125,7 @@ class CleanupUiTests(unittest.TestCase):
         self.assertIn("Delete is permanent and cannot be undone.", dialogs)
         self.assertIn("permanently? This cannot be undone.", dialogs)
         self.assertIn("an existing file there is replaced without a backup", dialogs)
-        self.assertIn("without a separate confirmation", dialogs)
+        self.assertIn("after confirmation at Apply", dialogs)
         self.assertIn("rows no longer in the scan are refused.", dialogs)
         self.assertNotIn("cleanup report", dialogs)
         ui_format = (plugin / "controller" / "ui_format.py").read_text(encoding="utf-8")

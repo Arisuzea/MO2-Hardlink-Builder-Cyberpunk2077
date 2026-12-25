@@ -109,7 +109,7 @@ def action_tooltip(action: str, mode: str = "redeploy") -> str:
             return "Delete: permanently remove selected files from disk after confirmation; protected paths and rows no longer in the scan are refused."
         if mode == "restore":
             return "Delete: remove the selected game file after confirmation; baseline and protected files are refused."
-        return "Delete: remove selected game files without a separate confirmation; a baseline row with a verified backup is restored after removal, and kept-deleted rows do not offer this choice."
+        return "Delete: remove selected game files after confirmation at Apply; a baseline row with a verified backup is restored from that backup instead, and kept-deleted rows do not offer this choice."
     if action == "delete_logs":
         return "Clean: delete selected log and ephemeral files from the game folder after confirmation."
     if action == "keep_both":
@@ -460,8 +460,8 @@ class ReviewDialog(QDialog):
                 ("Set Keep Deleted", "keep", False),
                 ("Move to Overwrite", "move_overwrite", False),
                 ("Ignore", "ignore", False),
-                ("Delete", "delete", True),
-                ("Clean", "delete_logs", True),
+                ("Delete", "delete", False),
+                ("Clean", "delete_logs", False),
             )
         for label, action, confirm in bulk_specs:
             button = QPushButton(label, self)
@@ -682,6 +682,10 @@ class ReviewDialog(QDialog):
                 )
                 if not _confirm(self, "Confirm Clean-up", text):
                     return
+        elif self.mode in ("reconcile", "redeploy"):
+            text = self.data.delete_confirmation_text()
+            if text and not _confirm(self, "Confirm Redeploy", text):
+                return
         self.choice = "confirm"
         self.accept()
 
