@@ -230,6 +230,7 @@ class UiFormatTests(unittest.TestCase):
     def test_toolbar_state_text(self):
         clean = ui_format.build_toolbar_state("Clean", "Main", r"D:\Game", 0)
         self.assertEqual((clean.primary_label, clean.status_text, clean.launch_enabled), ("Deploy", "Cyberpunk 2077: Clean", False))
+        self.assertEqual(clean.primary_tooltip, "Deploys the active profile 'Main' to the managed game's root.")
         deployed = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 1234)
         self.assertEqual((deployed.primary_label, deployed.status_text, deployed.launch_enabled), ("Restore", "Cyberpunk 2077: Deployed (1,234 files)", True))
         self.assertIn("'Main'", deployed.primary_tooltip)

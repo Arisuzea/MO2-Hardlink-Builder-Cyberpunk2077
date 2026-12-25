@@ -191,7 +191,7 @@ class ReviewTableModelTests(unittest.TestCase):
         ):
             toolbar = ui_format.build_toolbar_state(state, "Main", r"D:\Game", 2)
             self.assertEqual(toolbar.primary_label, label)
-            self.assertFalse(toolbar.primary_tooltip.lower().startswith(label.lower()))
+            self.assertFalse(toolbar.primary_tooltip.lower().startswith(label.lower() + " "))
         integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
         self.assertNotIn("Open review.", integration)
         self.assertNotIn("Open Restore Review.", integration)
