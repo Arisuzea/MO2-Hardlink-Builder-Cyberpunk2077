@@ -317,7 +317,7 @@ class Phase28HardlinkTests(unittest.TestCase):
         self.assertFalse(Path(ensure_long_path(target)).exists())
         self.assertTrue(Path(ensure_long_path(src)).is_file())
 
-    def test_dirty_status_reports_reason_and_toolbar_explains_zero_counts(self):
+    def test_dirty_status_reports_reason_and_toolbar_uses_unresolved_wording(self):
         engine = self._deployed()
         source = Path(engine.read_manifest()["entries"][RCF_KEY]["source"])
         source.unlink()
@@ -329,7 +329,8 @@ class Phase28HardlinkTests(unittest.TestCase):
             status["dirtyReason"],
         )
         self.assertIn("source_missing", toolbar.status_text)
-        self.assertIn("source_missing", toolbar.primary_tooltip)
+        self.assertNotIn("source_missing", toolbar.primary_tooltip)
+        self.assertTrue(toolbar.primary_tooltip.startswith("They are unresolved files"))
 
 
 if __name__ == "__main__":
