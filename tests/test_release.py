@@ -44,6 +44,12 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("MO2_Hardlink_Builder/README.md", names)
             self.assertIn("MO2_Hardlink_Builder/__init__.py", names)
 
+    def test_readmes_are_identical(self):
+        self.assertEqual(
+            (PROJECT / "README.md").read_bytes(),
+            (PLUGIN / "README.md").read_bytes(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
