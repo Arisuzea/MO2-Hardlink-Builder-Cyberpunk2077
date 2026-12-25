@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cyberpunkToolbarIcon: matched to toolbar cyan #24FEFB -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <defs>
+    <linearGradient id="cpGrad" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="224">
+      <stop offset="0%" stop-color="#45FFFC"/>
+      <stop offset="50%" stop-color="#24FEFB"/>
+      <stop offset="100%" stop-color="#0BD2D8"/>
+    </linearGradient>
+  </defs>
+  <path d="M 31.63,100.37 A 100.25 100.25 0 0 1 210.12,70.50 L 218.09,53.74 L 218.50,118.49 L 178.35,86.50 L 196.60,79.96 A 83.75 83.75 0 0 0 47.49,104.92 Z" fill="url(#cpGrad)"/>
+  <path d="M 224.37,155.63 A 100.25 100.25 0 0 1 45.88,185.50 L 37.91,202.26 L 37.50,137.51 L 77.65,169.50 L 59.40,176.04 A 83.75 83.75 0 0 0 208.51,151.08 Z" fill="url(#cpGrad)"/>
+  <path d="M 110.25 141.00 L 83.00 141.00 L 83.00 79.00 L 117.00 79.00 L 133.00 95.00 L 133.00 102.25" fill="none" stroke="url(#cpGrad)" stroke-width="10.5" stroke-linejoin="miter" stroke-linecap="butt"/>
+  <polygon points="115.42,74.59 115.42,96.58 137.41,96.58" fill="url(#cpGrad)"/>
+  <path d="M 123.00 115.00 L 157.00 115.00 L 173.00 131.00 L 173.00 177.00 L 123.00 177.00 Z" fill="none" stroke="url(#cpGrad)" stroke-width="10.5" stroke-linejoin="miter"/>
+  <polygon points="155.43,110.59 155.43,132.57 177.41,132.57" fill="url(#cpGrad)"/>
+</svg>
