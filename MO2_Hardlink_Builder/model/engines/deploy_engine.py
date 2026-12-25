@@ -1645,7 +1645,10 @@ class DeploymentEngine:
                 raise RuntimeError("No deployment manifest found to reconcile.")
             blockers = self._preflight_blockers()
             if blockers:
-                raise RuntimeError("Redeploy blocked: " + ". ".join(blockers))
+                raise RuntimeError(
+                    "Redeploy blocked: "
+                    + "\n".join(str(item).strip().rstrip(".") + "." for item in blockers)
+                )
 
             desired = self._scan_desired(manifest)
             plan = self._plan_reconcile(manifest, desired, target_paths)
@@ -2690,7 +2693,10 @@ class DeploymentEngine:
 
             plan = self._build_plan()
             if plan["blockers"]:
-                raise RuntimeError("Deploy blocked: " + ". ".join(plan["blockers"]))
+                raise RuntimeError(
+                    "Deploy blocked: "
+                    + "\n".join(str(item).strip().rstrip(".") + "." for item in plan["blockers"])
+                )
 
             baseline_captured = False
             if not baseline_present and not baseline_missing:

@@ -427,6 +427,20 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(tree_hash(self.f.state), state_before)
         self.assertEqual(engine.status()["state"], "Deployed")
 
+    def test_blocker_messages_join_on_separate_lines_with_one_period(self):
+        engine = self.f.engine()
+        blockers = ["First blocker.", "Second blocker", "Third blocker.."]
+        expected = "Deploy blocked: First blocker.\nSecond blocker.\nThird blocker."
+        with mock.patch.object(engine, "_preflight_blockers", return_value=list(blockers)):
+            with self.assertRaises(RuntimeError) as ctx:
+                engine.deploy()
+        self.assertEqual(str(ctx.exception), expected)
+        engine.deploy()
+        with mock.patch.object(engine, "_preflight_blockers", return_value=list(blockers)):
+            with self.assertRaises(RuntimeError) as ctx:
+                engine.reconcile()
+        self.assertEqual(str(ctx.exception), expected.replace("Deploy", "Redeploy", 1))
+
 
 if __name__ == "__main__":
     unittest.main()
