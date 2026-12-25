@@ -60,7 +60,14 @@ from .controller.ui_progress_trackers import (
 )
 from .model.engines.baseline import baseline_stale_reason, load_baseline
 from .model.engines.scanner import collect_mod_keys, manifest_keys_for_mod
-from .model.state import atomic_write_json, atomic_write_text, pid_running, read_json
+from .model.state import (  # noqa: E402
+    atomic_write_json,
+    atomic_write_text,
+    other_active_profile,
+    other_profile_block_message,
+    pid_running,
+    read_json,
+)
 
 _TOOLBAR_ACTIVE = True
 _CONTROLLERS: Dict[int, "HardlinkController"] = {}
@@ -145,6 +152,7 @@ class HardlinkController:
         self._modlist_timer.setInterval(500)
         self._modlist_timer.timeout.connect(self._on_modlist_timer)
         self._baseline_warning = ""
+        self._profile_warning = ""
         self._game_pid = None
         self._game_poll_timer = QTimer()
         self._game_poll_timer.setInterval(1000)
@@ -385,6 +393,7 @@ class HardlinkController:
             state, count, dirty_reason = self._read_state(state_dir)
         except Exception:
             self._baseline_warning = ""
+            self._profile_warning = ""
             self._toolbar_state = build_toolbar_state("Error", self._profile_name, self._game_root, 0)
             self._apply_toolbar_state()
             return
@@ -397,6 +406,7 @@ class HardlinkController:
         self._state = state
         self._deployed_count = count
         self._baseline_warning = self._compute_baseline_warning(state_dir, game_root, state)
+        self._profile_warning = self._compute_profile_warning(state_dir, profile)
         counts = {"drift": 0, "new": 0, "blocked": 0}
         if state in ("Deployed", "Dirty"):
             try:
@@ -410,12 +420,13 @@ class HardlinkController:
             state, profile_name, game_root, count, self._pending_count,
             self._drift_count, self._new_count, self._blocked_count,
             self._baseline_warning, dirty_reason,
+            profile_warning=self._profile_warning,
         )
         self._status_strip = build_status_strip(
             state, profile_name, game_root, count, self._pending_count,
             self._drift_count, self._new_count, self._blocked_count,
             self._baseline_warning, last_operation=self._last_operation,
-            dirty_reason=dirty_reason,
+            dirty_reason=dirty_reason, profile_warning=self._profile_warning,
         )
         self._apply_toolbar_state()
 
@@ -429,6 +440,23 @@ class HardlinkController:
         if baseline_stale_reason(baseline, game_root):
             return "Baseline stale - Refresh Baseline"
         return ""
+
+    @staticmethod
+    def _compute_profile_warning(state_dir: Path, profile: Any) -> str:
+        try:
+            profiles_root = Path(profile.absolutePath()).parent
+        except Exception:
+            profiles_root = None
+        other = other_active_profile(state_dir, profiles_root)
+        return other_profile_block_message(other) if other else ""
+
+    def _refuse_other_profile_ui(self) -> bool:
+        if not self._profile_warning:
+            return False
+        QMessageBox.warning(
+            self.main_window, "Profile Still Deployed", self._profile_warning
+        )
+        return True
 
     def _apply_toolbar_state(self) -> None:
         model = self._toolbar_state
@@ -632,6 +660,8 @@ class HardlinkController:
     def open_refresh_baseline(self) -> None:
         if self._busy:
             return
+        if self._refuse_other_profile_ui():
+            return
         context = self._current_context()
         if context is None:
             return
@@ -672,6 +702,8 @@ class HardlinkController:
 
     def open_cleanup_baseline(self) -> None:
         if self._busy:
+            return
+        if self._refuse_other_profile_ui():
             return
         context = self._current_context()
         if context is None:
@@ -793,12 +825,14 @@ class HardlinkController:
                 self._deployed_count, self._pending_count,
                 self._drift_count, self._new_count, self._blocked_count,
                 self._baseline_warning,
+                profile_warning=self._profile_warning,
             )
             self._status_strip = build_status_strip(
                 self._state, self._profile_name, self._game_root,
                 self._deployed_count, self._pending_count,
                 self._drift_count, self._new_count, self._blocked_count,
                 self._baseline_warning, last_operation=self._last_operation,
+                profile_warning=self._profile_warning,
             )
             self._apply_toolbar_state()
 
@@ -810,6 +844,8 @@ class HardlinkController:
 
     def _scan_profile_preview(self, mode: str) -> None:
         if self._busy:
+            return
+        if self._refuse_other_profile_ui():
             return
         context = self._current_context()
         if context is None:
@@ -951,6 +987,8 @@ class HardlinkController:
 
     def open_review(self) -> None:
         if self._busy:
+            return
+        if self._refuse_other_profile_ui():
             return
         context = self._current_context()
         if context is None:

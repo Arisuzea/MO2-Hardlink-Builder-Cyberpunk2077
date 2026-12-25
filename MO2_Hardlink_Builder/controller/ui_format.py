@@ -1825,6 +1825,7 @@ def build_toolbar_state(
     blocked_count: int = 0,
     baseline_warning: str = "",
     dirty_reason: str = "",
+    profile_warning: str = "",
 ) -> ToolbarState:
     state = str(state or "Clean")
     profile = str(profile_name or "")
@@ -1834,8 +1835,19 @@ def build_toolbar_state(
     new = int(new_count or 0)
     blocked = int(blocked_count or 0)
     reason = str(dirty_reason or "").strip()
+    profile_warning = str(profile_warning or "").strip()
     review_count = drift + new + blocked
     if state == "Clean":
+        if profile_warning:
+            return ToolbarState(
+                state=state,
+                primary_label="Deploy",
+                primary_action="deploy",
+                primary_tooltip=f"Active profile '{profile}' into {root}. {profile_warning}",
+                status_text=f"Cyberpunk 2077: Blocked · {profile_warning}",
+                warning=True,
+                launch_enabled=False,
+            )
         if baseline_warning:
             return ToolbarState(
                 state=state,
@@ -1964,10 +1976,12 @@ def build_status_strip(
     baseline_warning: str = "",
     last_operation: Optional[str] = None,
     dirty_reason: str = "",
+    profile_warning: str = "",
 ) -> StatusStripState:
     toolbar = build_toolbar_state(
         state, profile_name, game_root, deployed_count, pending_count,
         drift_count, new_count, blocked_count, baseline_warning, dirty_reason,
+        profile_warning,
     )
     actionable = int(drift_count or 0) + int(new_count or 0) + int(blocked_count or 0)
     review_label = f"Review ({format_int(actionable)})" if actionable else "Review"

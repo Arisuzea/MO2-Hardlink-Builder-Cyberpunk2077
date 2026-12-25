@@ -169,6 +169,8 @@ Each entry gives a message you may see, what it means, and what to do. Open `Las
 
 **Deploy and Redeploy blockers**
 
+- `Profile <name> is still deployed. Switch to it and click Restore first.`: the game folder can hold only one deployment, while state is saved per profile. Switch MO2 to that profile and click `Restore` before deploying, redeploying, cleaning up, or refreshing the baseline from this profile.
+- `Profile <name> is still deployed, but that profile was renamed or deleted. Rename or recreate a profile named <name>, switch to it, and click Restore.`: the other profile's state folder still owns the game folder deployment, but its MO2 profile is gone. Rename a profile back to `<name>` or create a profile with that name, switch to it, and click `Restore`. After Restore returns the game folder to Clean, rename or remove the recovery profile as needed.
 - `Game root does not exist: <path>`, `Game executable not found: <path>`, `Mods directory does not exist: <path>`, or `Profile directory does not exist: <path>`: MO2's game, executable, mods, or profile path is wrong. Correct the managed game paths and selected profile, restart MO2, then preview again.
 - `Mods and game root are not on the same volume. NTFS hardlinks are impossible.` or `Game volume filesystem is <name>. NTFS is required for hardlinks.`: hardlinks cannot be made across these paths. Move MO2's mods folder and the game onto one NTFS volume.
 - `Running process blocks deployment: <names>`, `Running process blocks restore: <names>`, `Running process blocks baseline cleanup: <names>`, or `Running process blocks baseline refresh: <names>`: a listed executable is running. Close it and retry.

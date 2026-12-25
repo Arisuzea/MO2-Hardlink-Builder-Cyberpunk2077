@@ -18,6 +18,8 @@ from ..state import (
     atomic_write_text,
     load_state,
     now_iso,
+    other_active_profile,
+    other_profile_block_message,
     pid_running,
     read_json,
     save_state,
@@ -151,6 +153,11 @@ class DeploymentEngine:
                     if st.st_nlink >= 1:
                         inodes.add((int(st.st_dev), int(st.st_ino)))
         return inodes
+
+    def _refuse_other_profile(self):
+        other = other_active_profile(self.state_dir, self.profile_dir.parent)
+        if other is not None:
+            raise RuntimeError(other_profile_block_message(other))
 
     def _active_run_session(self):
         path = self.state_dir / RUN_SESSION_FILE
@@ -1633,6 +1640,7 @@ class DeploymentEngine:
 
     def reconcile(self, target_paths=None, resolutions=None):
         """Apply the diff between manifest and desired state; no full restore."""
+        self._refuse_other_profile()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             state = load_state(self.state_dir).get("state", "Clean")
@@ -2094,6 +2102,7 @@ class DeploymentEngine:
         missing entries default to keep. Every action is rechecked against a
         fresh scan inside the lock; protected/vanilla paths are blocked.
         """
+        self._refuse_other_profile()
         requested = {}
         for raw_key, action in (actions or {}).items():
             if action not in ("move", "delete", "keep"):
@@ -2213,6 +2222,7 @@ class DeploymentEngine:
             return result
 
     def refresh_baseline(self):
+        self._refuse_other_profile()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             state = load_state(self.state_dir).get("state", "Clean")
@@ -2674,6 +2684,7 @@ class DeploymentEngine:
             return False
 
     def deploy(self):
+        self._refuse_other_profile()
         if (
             long_is_file(self.state_dir / "state.json")
             and load_state(self.state_dir).get("state") in ("Deployed", "Dirty")

@@ -10,6 +10,7 @@ from .engines.path_utils import ensure_long_path
 
 STATE_FILE = "state.json"
 LOCK_FILE = "deploy.lock"
+BLOCKING_PROFILE_STATES = ("Deployed", "Dirty", "Restoring", "Interrupted")
 
 
 def now_iso() -> str:
@@ -59,6 +60,45 @@ def save_state(state_dir: Path, data: dict) -> None:
     payload = dict(data)
     payload["updatedAt"] = now_iso()
     atomic_write_json(Path(state_dir) / STATE_FILE, payload)
+
+
+def other_active_profile(state_dir: Path, profiles_root=None):
+    state_dir = Path(state_dir)
+    profiles_root = Path(profiles_root) if profiles_root else None
+    try:
+        candidates = sorted(state_dir.parent.iterdir(), key=lambda path: path.name.lower())
+    except OSError:
+        return None
+    for candidate in candidates:
+        if not candidate.is_dir():
+            continue
+        try:
+            if candidate.resolve() == state_dir.resolve():
+                continue
+            if not (candidate / STATE_FILE).is_file():
+                continue
+            state = load_state(candidate).get("state", "Clean")
+        except (OSError, ValueError):
+            continue
+        if state not in BLOCKING_PROFILE_STATES:
+            continue
+        return {
+            "name": candidate.name,
+            "state": state,
+            "profileExists": profiles_root is None
+            or (profiles_root / candidate.name).is_dir(),
+        }
+    return None
+
+
+def other_profile_block_message(profile: dict) -> str:
+    name = profile["name"]
+    if profile.get("profileExists", True):
+        return f"Profile {name} is still deployed. Switch to it and click Restore first."
+    return (
+        f"Profile {name} is still deployed, but that profile was renamed or deleted. "
+        f"Rename or recreate a profile named {name}, switch to it, and click Restore."
+    )
 
 
 def pid_running(pid: int) -> bool:
