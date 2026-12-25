@@ -1,4 +1,4 @@
-"""Pure, testable formatting for Hardlink Deploy previews and reports."""
+"""Pure, testable formatting for MO2 Hardlinker previews and reports."""
 
 from dataclasses import dataclass
 from pathlib import Path

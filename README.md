@@ -1,4 +1,4 @@
-# Cyberpunk Hardlink Deploy
+# MO2 Hardlinker [Cyberpunk 2077]
 
 A Mod Organizer 2 plugin that deploys a Cyberpunk 2077 mod profile into the real game folder using NTFS hardlinks. It replaces the normal MO2 launch for deployed profiles. You start the game through the plugin, and close it normally. On game exit the plugin records files created by the game and moves new files to MO2's Overwrite folder.
 
@@ -236,7 +236,7 @@ Each entry gives a message you may see, what it means, and what to do. Open `Las
 - `The operation failed without an error message.`: the operation failed without returning a readable exception. Open `Last Operation Report...` and `Open State Folder` to inspect the state before retrying.
 - `Open State Folder` or `Open Game Root`: the folder could not be created or opened. Read the operating-system text in the dialog, fix its path or permissions, then retry. `Open State Folder` creates the profile state folder when it is missing.
 - `Save Failed`: a noise-filter or external-rule edit could not be written. Check folder permissions and free space; the change was not saved.
-- A dialog titled `Hardlink Deploy` or ending `Failed` shows the error and often `The operation report was saved in the state folder.`: read the full text and reopen `Last Operation Report...`. Fix the named path, permission, or lock, then retry.
+- A dialog titled `MO2 Hardlinker [Cyberpunk 2077]` or ending `Failed` shows the error and often `The operation report was saved in the state folder.`: read the full text and reopen `Last Operation Report...`. Fix the named path, permission, or lock, then retry.
 
 ## Risk and Recovery Notes
 

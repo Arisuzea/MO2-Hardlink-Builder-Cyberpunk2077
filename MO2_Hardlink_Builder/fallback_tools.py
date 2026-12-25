@@ -23,7 +23,7 @@ class _FallbackTool(mobase.IPluginTool):
         return True
 
     def name(self) -> str:
-        return f"Cyberpunk Hardlink Deploy Fallback {self._label}"
+        return f"MO2 Hardlinker [Cyberpunk 2077] Fallback {self._label}"
 
     def localizedName(self) -> str:
         return self.name()
@@ -35,7 +35,7 @@ class _FallbackTool(mobase.IPluginTool):
         return "ReiiXz / Arisuzea"
 
     def description(self) -> str:
-        return f"Fallback Tools menu entry for Cyberpunk Hardlink Deploy: {self._label}."
+        return f"Fallback Tools menu entry for MO2 Hardlinker [Cyberpunk 2077]: {self._label}."
 
     def version(self) -> mobase.VersionInfo:
         return mobase.VersionInfo(*PLUGIN_VERSION, mobase.ReleaseType.FINAL)
@@ -58,10 +58,10 @@ class _FallbackTool(mobase.IPluginTool):
         self._parent = parent
 
     def displayName(self) -> str:
-        return f"Cyberpunk Hardlink Deploy: {self._label}"
+        return f"MO2 Hardlinker [Cyberpunk 2077]: {self._label}"
 
     def tooltip(self) -> str:
-        return f"Cyberpunk Hardlink Deploy: {self._label}"
+        return f"MO2 Hardlinker [Cyberpunk 2077]: {self._label}"
 
     def icon(self) -> QIcon:
         return QIcon(str(Path(__file__).resolve().parent / "icons" / self._icon_name))

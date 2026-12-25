@@ -38,7 +38,7 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
         return True
 
     def name(self):
-        return "Cyberpunk Hardlink Deploy"
+        return "MO2 Hardlinker [Cyberpunk 2077]"
 
     def localizedName(self) -> str:
         return self.name()
@@ -124,7 +124,7 @@ class HardlinkBuilderPlugin(mobase.IPlugin):
             if should_block_launch(self.__organizer, app_path_str):
                 QMessageBox.warning(
                     self.__main_window,
-                    "Cyberpunk Hardlink Deploy",
+                    "MO2 Hardlinker [Cyberpunk 2077]",
                     "The profile is currently deployed with hardlinks.\n"
                     "Restore first before launching through MO2. Use the toolbar Restore button, "
                     "or Launch Directly from the toolbar menu while deployed.",

@@ -176,7 +176,7 @@ class HardlinkController:
         except Exception as exc:
             QMessageBox.warning(
                 self.main_window,
-                "Hardlink Deploy",
+                "MO2 Hardlinker [Cyberpunk 2077]",
                 f"Could not read the active profile or game root: {clean_error_message(exc)}",
             )
             return None
@@ -1040,7 +1040,7 @@ class HardlinkController:
             self.refresh()
             QMessageBox.critical(
                 self.main_window,
-                "Hardlink Deploy",
+                "MO2 Hardlinker [Cyberpunk 2077]",
                 clean_error_message(exc),
             )
 
@@ -1145,7 +1145,7 @@ class HardlinkController:
         if not success:
             QMessageBox.critical(
                 self.main_window,
-                "Hardlink Deploy",
+                "MO2 Hardlinker [Cyberpunk 2077]",
                 clean_error_message(message),
             )
             return

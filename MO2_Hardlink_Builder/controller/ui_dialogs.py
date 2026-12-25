@@ -986,7 +986,7 @@ def _section_label(text, parent):
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Hardlink Builder Settings")
+        self.setWindowTitle("MO2 Hardlinker [Cyberpunk 2077] Settings")
         self.setMinimumWidth(480)
         layout = QVBoxLayout(self)
 
