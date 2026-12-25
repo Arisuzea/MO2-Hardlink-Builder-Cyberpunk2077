@@ -2132,11 +2132,7 @@ class DeploymentEngine:
                 "failures": [],
                 "baselineRemoved": 0,
                 "prunedDirs": 0,
-                "reportDir": None,
             }
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            report_base = self.state_dir / "reports" / f"cleanup-{stamp}"
-            report_rel = report_base.relative_to(self.state_dir).as_posix()
             cleaned_paths = []
             for key, action in requested.items():
                 row = rows.get(key)
@@ -2169,26 +2165,16 @@ class DeploymentEngine:
                                 remove_file(src)
                                 result["identicalRemoved"].append(key)
                             else:
-                                saved = report_base / "replaced" / rel
-                                move_path(dst, saved)
-                                try:
-                                    move_path(src, dst)
-                                except Exception:
-                                    try:
-                                        move_path(saved, dst)
-                                    except OSError:
-                                        pass
-                                    raise
+                                make_writable(dst)
+                                move_path(src, dst)
                                 result["replaced"].append(key)
-                                result["reportDir"] = report_rel
                         else:
                             move_path(src, dst)
                             result["moved"].append(key)
                     else:
-                        saved = report_base / "deleted" / rel
-                        move_path(src, saved)
+                        make_writable(src)
+                        remove_file(src)
                         result["deleted"].append(key)
-                        result["reportDir"] = report_rel
                     if key in kept_keys:
                         kept_keys.discard(key)
                         kept_changed = True

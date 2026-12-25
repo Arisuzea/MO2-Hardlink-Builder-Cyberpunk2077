@@ -102,9 +102,11 @@ class CleanupUiTests(unittest.TestCase):
         self.assertEqual(summary.title, "Clean-up Baseline Complete")
         rows = dict(summary.rows)
         self.assertEqual(rows["Moved to Overwrite"], "1")
-        self.assertEqual(rows["Deleted to cleanup report"], "1")
+        self.assertEqual(rows["Deleted permanently"], "1")
         self.assertEqual(rows["Kept"], "1")
         self.assertEqual(rows["Baseline entries removed"], "2")
+        self.assertNotIn("report", summary.details.lower())
+        self.assertIn("deleted permanently", summary.subtitle.lower())
 
     def test_ui_integration_exposes_cleanup_dropdown_and_worker(self):
         from pathlib import Path
@@ -119,6 +121,12 @@ class CleanupUiTests(unittest.TestCase):
         self.assertIn("Clean-up Baseline...", architecture)
         self.assertIn("palette()", architecture)
         self.assertIn("Kept", architecture)
+        dialogs = (plugin / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("Delete is permanent and cannot be undone.", dialogs)
+        self.assertIn("permanently? This cannot be undone.", dialogs)
+        self.assertIn("an existing file there is replaced without a backup", dialogs)
+        self.assertNotIn("cleanup report", dialogs)
+        self.assertNotIn("cleanup report", (plugin / "controller" / "ui_format.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

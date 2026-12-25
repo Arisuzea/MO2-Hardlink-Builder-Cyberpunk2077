@@ -95,7 +95,7 @@ def action_tooltip(action: str, mode: str = "redeploy") -> str:
             return "Keep: remember the selected file as kept so it stops being reported as unclean and is skipped by refresh."
         return "Set Keep Deleted: keep the runtime deletion and drop the manifest entry; the staged copy is saved to reports."
     if action == "move":
-        return "Move to Overwrite: move the selected unclean file out of the game folder into overwrite/."
+        return "Move to Overwrite: move the selected unclean file out of the game folder into overwrite/; an existing file there is replaced without a backup."
     if action == "move_overwrite":
         if mode == "restore":
             return "Move to Overwrite: move the game file into overwrite/ without relinking."
@@ -106,7 +106,7 @@ def action_tooltip(action: str, mode: str = "redeploy") -> str:
         return "Ignore: leave the file on disk; Restore does not touch it."
     if action == "delete":
         if mode == "cleanup":
-            return "Delete: move selected files out of the game folder into the cleanup report; baseline and protected files are refused."
+            return "Delete: permanently remove selected files from disk after confirmation; baseline and protected files are refused."
         if mode == "restore":
             return "Delete: remove the selected game file after confirmation; baseline and protected files are refused."
         return "Delete: remove selected game files from disk after confirmation; kept-deleted rows do not offer this choice."
@@ -593,7 +593,7 @@ class ReviewDialog(QDialog):
             return
         if confirm:
             if self.mode == "cleanup":
-                text = f"Delete {len(rows)} selected file(s)? They will be moved into the cleanup report."
+                text = f"Delete {len(rows)} selected file(s) permanently? This cannot be undone."
             elif action == "delete" and self.mode == "restore" and any(
                 (self.data.row_for_index(idx) or {}).get("domain") == LOGS_EPHEMERAL for idx in rows
             ):
@@ -677,7 +677,8 @@ class ReviewDialog(QDialog):
             if counts["delete"]:
                 text = (
                     f"Confirm Clean-up: {counts['move']} move to Overwrite, "
-                    f"{counts['keep']} keep, {counts['delete']} delete."
+                    f"{counts['keep']} keep, {counts['delete']} delete. "
+                    "Delete is permanent and cannot be undone."
                 )
                 if not _confirm(self, "Confirm Clean-up", text):
                     return

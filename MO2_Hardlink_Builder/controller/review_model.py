@@ -193,11 +193,11 @@ class ReviewTableData:
             status = row.get("status")
             action = effective_action(row, self.action(row))
             if status == "kept":
-                return {"keep": "Stays kept", "move": "Moves to overwrite", "delete": "Will be deleted"}.get(
+                return {"keep": "Stays kept", "move": "Moves to overwrite (replaces existing without a backup)", "delete": "Deletes permanently"}.get(
                     action, "No action"
                 )
             if status == "unclean":
-                return {"move": "Moves to overwrite", "keep": "Will be remembered as kept", "delete": "Will be deleted"}.get(
+                return {"move": "Moves to overwrite (replaces existing without a backup)", "keep": "Will be remembered as kept", "delete": "Deletes permanently"}.get(
                     action, "No action"
                 )
             return "Report only"

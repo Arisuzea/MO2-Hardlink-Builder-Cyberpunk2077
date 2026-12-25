@@ -165,7 +165,7 @@ class UncleanBaselineTests(unittest.TestCase):
         self.f.write_game(rel, "runtime")
         result = engine.cleanup({rel: "move"})
         self.assertEqual(result["moved"], [rel])
-        self.assertIsNone(result["reportDir"])
+        self.assertNotIn("reportDir", result)
         self.assertGreaterEqual(result["prunedDirs"], 1)
         self.assertFalse((self.f.game / rel).exists())
         self.assertFalse((self.f.game / "r6/runtime_only").exists())
@@ -179,34 +179,32 @@ class UncleanBaselineTests(unittest.TestCase):
         result = engine.cleanup({rel: "move"})
         self.assertEqual(result["identicalRemoved"], [rel])
         self.assertEqual(result["moved"], [])
-        self.assertIsNone(result["reportDir"])
+        self.assertNotIn("reportDir", result)
         self.assertFalse((self.f.game / rel).exists())
         self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), "same")
 
-    def test_cleanup_replaces_different_overwrite_and_saves_old(self):
+    def test_cleanup_replaces_different_overwrite_without_saving_old(self):
         engine = self.clean_engine()
         rel = "r6/config/conflict.txt"
         self.f.write_game(rel, "new-leftover")
         self.f.write(self.f.overwrite / rel, "old-overwrite")
         result = engine.cleanup({rel: "move"})
         self.assertEqual(result["replaced"], [rel])
-        self.assertIsNotNone(result["reportDir"])
+        self.assertNotIn("reportDir", result)
         self.assertFalse((self.f.game / rel).exists())
         self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), "new-leftover")
-        saved = self.f.state / result["reportDir"] / "replaced" / rel
-        self.assertEqual(saved.read_text(encoding="utf-8"), "old-overwrite")
+        self.assertFalse((self.f.state / "reports").exists())
 
-    def test_cleanup_delete_saves_copy_under_reports(self):
+    def test_cleanup_delete_removes_file_permanently(self):
         engine = self.clean_engine()
         rel = "archive/pc/mod/old.archive"
         self.f.write_game(rel, "old-archive")
         result = engine.cleanup({rel: "delete"})
         self.assertEqual(result["deleted"], [rel])
-        self.assertIsNotNone(result["reportDir"])
+        self.assertNotIn("reportDir", result)
         self.assertFalse((self.f.game / rel).exists())
         self.assertFalse((self.f.game / "archive/pc/mod").exists())
-        saved = self.f.state / result["reportDir"] / "deleted" / rel
-        self.assertEqual(saved.read_text(encoding="utf-8"), "old-archive")
+        self.assertFalse((self.f.state / "reports").exists())
 
     def test_cleanup_keep_leaves_file_alone(self):
         engine = self.clean_engine()
@@ -385,9 +383,7 @@ class UncleanBaselineTests(unittest.TestCase):
         self.assertEqual(result["deleted"], ["mods/old/leftover.dll"])
         self.assertGreaterEqual(result["prunedDirs"], 2)
         self.assertFalse((self.f.game / "mods").exists())
-        saved = list((self.f.state / "reports").glob("cleanup-*/deleted/mods/old/leftover.dll"))
-        self.assertEqual(len(saved), 1)
-        self.assertEqual(saved[0].read_text(encoding="utf-8"), "left")
+        self.assertFalse((self.f.state / "reports").exists())
         deployed = engine.deploy()
         self.assertEqual(deployed["state"], "Deployed")
         self.assertTrue(deployed["baselineCaptured"])

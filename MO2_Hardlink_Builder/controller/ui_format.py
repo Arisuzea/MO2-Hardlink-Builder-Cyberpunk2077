@@ -1466,7 +1466,8 @@ def build_cleanup_preview(check: Any, profile_name: str, game_root: Any,
         f"Kept files: {format_int(len(kept))}",
         f"Verify game files: {format_int(len(verify))}",
         "Default actions: kept files stay kept; unclean files move to Overwrite.",
-        "Delete is never a default; it must be selected per file or confirmed as a bulk action.",
+        "Delete is permanent and never a default; nothing is saved to reports.",
+        "Move to Overwrite replaces an existing Overwrite file without a backup.",
     ]
     for label, source in (("Unclean", unclean), ("Kept", kept), ("Verify", verify)):
         if source:
@@ -1623,7 +1624,7 @@ def build_result_summary(
             ("Moved to Overwrite", format_int(moved)),
             ("Replaced in Overwrite", format_int(replaced)),
             ("Identical copies removed", format_int(identical)),
-            ("Deleted to cleanup report", format_int(deleted)),
+            ("Deleted permanently", format_int(deleted)),
             ("Kept", format_int(kept)),
             ("Blocked", format_int(blocked)),
             ("Failures", format_int(len(failures))),
@@ -1638,8 +1639,6 @@ def build_result_summary(
             warnings.append(f"{format_int(blocked)} file(s) were blocked by the engine and left in place.")
         lines = ["Clean-up Baseline Details"]
         lines.extend(f"{label}: {value}" for label, value in rows)
-        if payload.get("reportDir"):
-            lines.append(f"Report folder: {payload.get('reportDir')}")
         _conflict_paths(lines, "Failures", [
             f"{item.get('key')}: {item.get('error')}" if isinstance(item, dict) else str(item)
             for item in failures
@@ -1647,7 +1646,7 @@ def build_result_summary(
         _conflict_paths(lines, "Blocked", payload.get("blocked") or ())
         return ResultModel(
             title="Clean-up Baseline Complete",
-            subtitle="Unclean files moved to Overwrite or the cleanup report; kept files stay in place.",
+            subtitle="Unclean files moved to Overwrite or deleted permanently; kept files stay in place.",
             rows=rows,
             warnings=tuple(warnings),
             details="\n".join(lines),

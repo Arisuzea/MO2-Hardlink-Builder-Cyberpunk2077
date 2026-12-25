@@ -162,6 +162,13 @@ class ReviewTableModelTests(unittest.TestCase):
                 self.assertNotEqual(default_action(row, mode), "delete")
                 self.assertNotEqual(initial_default(row, mode), "delete")
                 self.assertEqual(default_action(row, mode), default_action(row, mode))
+        delete_row = {"key": "r6/d.bin", "path": "r6/d.bin", "status": "unclean", "size": 2}
+        cleanup = ReviewTableData([delete_row], mode="cleanup")
+        cleanup.apply_bulk([0], "delete")
+        self.assertIn("permanently", cleanup.consequence(cleanup.rows[0]).lower())
+        self.assertIn("permanently", cleanup.tooltip(0).lower())
+        cleanup.apply_bulk([0], "move")
+        self.assertIn("without a backup", cleanup.tooltip(0).lower())
 
     def test_cleanup_bulk_delete_kept_and_move(self):
         data = ReviewTableData([
