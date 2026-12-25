@@ -433,17 +433,17 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
             reason = f" ({blocked_reason})" if blocked_reason else ""
             next_text = f"Blocked{reason}: Restore will not move or delete this file."
         elif informational or status == "deleted_runtime":
-            next_text = "Info only: Restore drops the manifest entry; no relink or restore from staging is needed."
+            next_text = "Info only: Restore drops the manifest entry. No relink or restore from staging is needed."
         elif status == "overwrite_conflict":
-            next_text = ("Keep Both (save incoming to reports): existing overwrite/ target stays; "
-                         "incoming game file is saved under reports.")
+            next_text = ("Keep Both (save incoming to reports): existing overwrite/ target stays. "
+                         "Incoming game file is saved under reports.")
         elif status == "new_unmanaged":
-            next_text = f"{label}: new unmanaged file; Move to Overwrite captures it once without relinking."
+            next_text = f"{label}: new unmanaged file. Move to Overwrite captures it once without relinking."
         elif ephemeral or status == "ephemeral":
-            next_text = (f"{label}: log or ephemeral file; Move to Overwrite captures it once, "
+            next_text = (f"{label}: log or ephemeral file. Move to Overwrite captures it once, "
                          "Ignore leaves it on disk, Clean deletes after confirmation.")
         elif status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
-            next_text = (f"{label}: target diverged or source missing; Move to Overwrite captures "
+            next_text = (f"{label}: target diverged or source missing. Move to Overwrite captures "
                          "the game file once, Leave on disk skips it.")
         else:
             next_text = f"{label}: Restore will apply the selected action."
@@ -452,9 +452,9 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
     elif status == "deleted_runtime":
         next_text = f"{label}: Restore or Redeploy will keep the runtime deletion."
     elif status == "srcdeleted":
-        next_text = f"{label}: staging source is missing; move the game copy to overwrite or delete only with a verified backup."
+        next_text = f"{label}: staging source is missing. Move the game copy to overwrite or delete only with a verified backup."
     elif status in ("refchange", "both_changed"):
-        next_text = f"{label}: game target diverged from the manifest; Overwrite copies the game file over staging, backs up staging, and relinks."
+        next_text = f"{label}: game target diverged from the manifest. Overwrite copies the game file over staging, backs up staging, and relinks."
     elif baseline and backup_desc == "missing":
         next_text = "Restore will refuse to unlink this baseline file because no verified backup exists."
     elif status in ("pending_mod_collision", "blocked", "protected"):
@@ -467,9 +467,9 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
         f"Class: {domain} / {info.get('frameworkTag') or 'none'}",
         f"What happened: {what}",
         f"Owner: {owner}",
-        f"Baseline: {'yes' if baseline else 'no'}; Backup: {backup_desc}",
-        f"Method: {method}; st_ino={st_ino}; st_dev={st_dev}; Deploy nlink: {deploy_nlink}; Live nlink: {live_nlink}",
-        f"Rule: {rule}; Source: {source}",
+        f"Baseline: {'yes' if baseline else 'no'}. Backup: {backup_desc}",
+        f"Method: {method}. st_ino={st_ino}. st_dev={st_dev}. Deploy nlink: {deploy_nlink}. Live nlink: {live_nlink}",
+        f"Rule: {rule}. Source: {source}",
     ]
     if status == "overwrite_conflict":
         existing = _row_value(row, "overwritePath", _row_value(row, "overwrite_path", "")) or "unknown"
@@ -479,7 +479,7 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
     if mode == "restore" and blocked_reason:
         lines.append(f"Blocked reason: {blocked_reason}")
     if method == "copy" and _row_value(row, "fallbackReason", None):
-        lines.append(f"Fallback copy: {_row_value(row, 'fallbackReason')}; target stays an independent copy.")
+        lines.append(f"Fallback copy: {_row_value(row, 'fallbackReason')}. Target stays an independent copy.")
     elif mode == "restore":
         lines.append("Hardlink rule: Restore does not relink captured files after capture.")
     elif method != "copy":
@@ -538,7 +538,7 @@ def _badge_for_domain(domain: str, rows: Sequence[Any]) -> DomainBadge:
         if domain == LOAD_ORDER_REGISTRY:
             tooltip = "archive/pc/mod/modlist.txt and modded r6/cache can change at runtime. Default is Overwrite and copy mode."
         elif domain == USER_CONFIGS:
-            tooltip = "INI/TOML/JSON/SQLite state. Copy entries are isolated; hardlinked configs need a decision."
+            tooltip = "INI/TOML/JSON/SQLite state. Copy entries are isolated. Hardlinked configs need a decision."
         else:
             tooltip = "CET, RED4ext, Redscript, TweakXL, ArchiveXL paths. Redeploy will replace or keep each per row."
     return DomainBadge(domain=domain, text=text, count=count, blocked=blocked, tooltip=tooltip)
@@ -705,7 +705,7 @@ def build_deploy_preview(
     if fallback_planned:
         fallback_text = f"{format_int(fallback_planned)} planned copies"
     else:
-        fallback_text = "0 planned; copies are created only if a hardlink fails"
+        fallback_text = "0 planned. Copies are created only if a hardlink fails"
 
     rows = (
         ("Profile", str(profile_name)),
@@ -720,8 +720,8 @@ def build_deploy_preview(
         ("Vanilla files to back up", f"{format_int(backups_count)} ({format_bytes(backup_bytes)})"),
         ("Generated files", generated_text),
         ("Conflict summary", (
-            f"{_count_phrase(conflicts, 'overlapping path')} resolved by priority; "
-            f"{_count_phrase(identical, 'identical target')} skipped; "
+            f"{_count_phrase(conflicts, 'overlapping path')} resolved by priority. "
+            f"{_count_phrase(identical, 'identical target')} skipped. "
             f"{_count_phrase(overlap_backups, 'vanilla backup')} from overlaps"
         )),
     )
@@ -730,9 +730,9 @@ def build_deploy_preview(
     warnings.extend(f"Blocked: {item}" for item in blockers)
     warnings.extend(_modlist_warnings(modlist))
     if missing_mods:
-        warnings.append(f"{format_int(missing_mods)} active mod folder(s) are missing; see details.")
+        warnings.append(f"{format_int(missing_mods)} active mod folder(s) are missing. See details.")
     if scan_failures:
-        warnings.append("Some mod folders could not be fully scanned; see details.")
+        warnings.append("Some mod folders could not be fully scanned. See details.")
     if state in ("Deployed", "Dirty"):
         warnings.append("An existing deployment is present. Deploy will restore it before deploying again.")
     if state in ("Interrupted", "Restoring"):
@@ -1182,7 +1182,7 @@ def build_restore_preview(
         ("Vanilla backups to restore", format_int(planned_restore)),
         ("Generated files to remove", format_int(generated_remove)),
         ("New runtime files", "Move to overwrite/ once (relink_after_capture off)"),
-        ("Identity check", "Blocked rows are read-only; Move to Overwrite is the changed-file default"),
+        ("Identity check", "Blocked rows are read-only. Move to Overwrite is the changed-file default"),
         ("Protected basegame deletions", format_int(protected)),
     )
     warnings: List[str] = []
@@ -1404,7 +1404,7 @@ def build_reconcile_preview(
     warnings.extend(_modlist_warnings(modlist))
     if models:
         warnings.append(
-            f"{format_int(len(models))} external change(s) have prefilled defaults; review before Apply / Redeploy."
+            f"{format_int(len(models))} external change(s) have prefilled defaults. Review before Apply / Redeploy."
         )
     if plan.get("generatedChanged"):
         warnings.append("Archive modlist content changed and will be updated on Apply.")
@@ -1470,11 +1470,11 @@ def build_cleanup_preview(check: Any, profile_name: str, game_root: Any,
     if stale:
         warnings.append(f"Baseline stale: {stale}. Refresh Baseline before cleaning.")
     if state != "Clean":
-        warnings.append(f"Clean-up needs state Clean; current state is {state}.")
+        warnings.append(f"Clean-up needs state Clean. Current state is {state}.")
     if verify:
         warnings.append(
             f"{format_int(len(verify))} vanilla file(s) changed or missing. "
-            "These rows are report-only; verify the game files in Steam."
+            "These rows are report-only. Verify the game files in Steam."
         )
     can_confirm = enabled and not stale and state == "Clean" and bool(unclean or kept)
     details = [
@@ -1485,8 +1485,8 @@ def build_cleanup_preview(check: Any, profile_name: str, game_root: Any,
         f"Unclean files: {format_int(len(unclean))}",
         f"Kept files: {format_int(len(kept))}",
         f"Verify game files: {format_int(len(verify))}",
-        "Default actions: kept files stay kept; unclean files move to Overwrite.",
-        "Delete is permanent and never a default; no deleted or replaced file is copied to reports.",
+        "Default actions: kept files stay kept. Unclean files move to Overwrite.",
+        "Delete is permanent and never a default. No deleted or replaced file is copied to reports.",
         "Move to Overwrite replaces an existing Overwrite file without a backup.",
     ]
     for label, source in (("Unclean", unclean), ("Kept", kept), ("Verify", verify)):
@@ -1666,7 +1666,7 @@ def build_result_summary(
         _conflict_paths(lines, "Blocked", payload.get("blocked") or ())
         return ResultModel(
             title="Clean-up Baseline Complete",
-            subtitle="Unclean files moved to Overwrite or deleted permanently; kept files stay in place.",
+            subtitle="Unclean files moved to Overwrite or deleted permanently. Kept files stay in place.",
             rows=rows,
             warnings=tuple(warnings),
             details="\n".join(lines),
@@ -1711,7 +1711,7 @@ def build_result_summary(
         ]
         return ResultModel(
             title="Deploy Complete",
-            subtitle="The active profile is deployed into the game root with hardlinks; generated modlist.txt and OSError fallbacks are copies.",
+            subtitle="The active profile is deployed into the game root with hardlinks. Generated modlist.txt and OSError fallbacks are copies.",
             rows=rows,
             warnings=(),
             details="\n".join(lines),
@@ -1936,7 +1936,7 @@ def build_toolbar_state(
             state=state,
             primary_label="Inspect Report",
             primary_action="inspect",
-            primary_tooltip="The hardlink state could not be read; open the last operation report.",
+            primary_tooltip="The hardlink state could not be read. Open the last operation report.",
             status_text="Cyberpunk 2077: State unreadable",
             warning=True,
             launch_enabled=False,

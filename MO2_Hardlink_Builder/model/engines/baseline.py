@@ -266,7 +266,7 @@ def baseline_stale_reason(baseline, game_root, game_executable=None):
     exe = game_executable or baseline.get("gameExecutable") or DEFAULT_GAME_EXE
     current = exe_fingerprint(game_root, exe)
     if not current.get("size") and not current.get("mtimeNs"):
-        return "Game executable is missing; cannot verify the clean baseline."
+        return "Game executable is missing. Cannot verify the clean baseline."
     expected = baseline.get("exeFingerprint") or {}
     if expected.get("fileVersion") != current.get("fileVersion"):
         return (

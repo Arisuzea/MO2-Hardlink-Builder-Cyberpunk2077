@@ -610,12 +610,12 @@ class HardlinkController:
         if success and isinstance(result, dict):
             if result.get("failures"):
                 self._status_message(
-                    f"Runtime sweep failed for {len(result['failures'])} file(s); state is {result.get('state', self._state)}.",
+                    f"Runtime sweep failed for {len(result['failures'])} file(s). State is {result.get('state', self._state)}.",
                     10000,
                 )
             elif result.get("conflicts"):
                 self._status_message(
-                    f"Captured {result['captured']} runtime file(s); {len(result['conflicts'])} conflict(s) in reports.",
+                    f"Captured {result['captured']} runtime file(s). {len(result['conflicts'])} conflict(s) in reports.",
                     10000,
                 )
             elif result.get("pendingModCollisions"):
@@ -1196,7 +1196,7 @@ class HardlinkController:
         settings = load_ui_settings()
         if not settings["popupEnabled"]:
             parts = ", ".join(f"{key}: {value}" for key, value in model.rows[:5])
-            text = "; ".join([f"{model.title}: {parts}", *model.warnings])
+            text = ". ".join([f"{model.title}: {parts}", *model.warnings])
             self._status_message(text, 9000)
             return
         self._close_result_popup()

@@ -241,11 +241,11 @@ class ReviewTableModelTests(unittest.TestCase):
             for column in range(data.column_count()):
                 header = data.header_tooltip(column)
                 self.assertTrue(header.endswith("."), (mode, column, header))
-                self.assertNotIn(". ", header)
+                self.assertNotIn(";", header)
                 for path in paths:
                     self.assertNotIn(path, header)
             self.assertTrue(data.apply_tooltip().endswith("."))
-            self.assertNotIn(". ", data.apply_tooltip())
+            self.assertNotIn(";", data.apply_tooltip())
             for index, path in enumerate(paths):
                 if mode == "deploy":
                     status_tip = ""
@@ -253,11 +253,11 @@ class ReviewTableModelTests(unittest.TestCase):
                     status_tip = data.tooltip(index, 2)
                     self.assertTrue(status_tip.endswith("."), (mode, index, status_tip))
                     self.assertNotIn(path, status_tip)
-                    self.assertNotIn(". ", status_tip)
+                    self.assertNotIn(";", status_tip)
                 action_tip = data.tooltip(index, data.action_column)
                 self.assertTrue(action_tip.endswith("."), (mode, index, action_tip))
                 self.assertNotIn(path, action_tip)
-                self.assertNotIn(". ", action_tip)
+                self.assertNotIn(";", action_tip)
                 for column in range(data.column_count()):
                     if column in (2, data.action_column):
                         continue
@@ -268,10 +268,10 @@ class ReviewTableModelTests(unittest.TestCase):
         for name in ("All",) + tuple(review_model.STATE_CHIPS):
             tip = review_model.chip_tooltip(name)
             self.assertTrue(tip.endswith("."), (name, tip))
-            self.assertNotIn(". ", tip)
+            self.assertNotIn(";", tip)
         for tip in (review_model.CANCEL_TOOLTIP, review_model.CLEANUP_TOOLTIP):
             self.assertTrue(tip.endswith("."))
-            self.assertNotIn(". ", tip)
+            self.assertNotIn(";", tip)
 
     def test_cleanup_kept_rows_default_keep_filter_and_delete_is_never_default(self):
         from controller.review_state import choices_for, default_action, initial_default
@@ -383,7 +383,7 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertEqual(fields["Deploy nlink"], "2")
         self.assertEqual(fields["Live nlink"], "0 (missing)")
         tooltip = row_tooltip(row)
-        self.assertIn("Baseline: no; Backup: n/a (not baseline)", tooltip)
+        self.assertIn("Baseline: no. Backup: n/a (not baseline)", tooltip)
         self.assertIn("Deploy nlink: 2", tooltip)
         self.assertIn("Live nlink: 0 (missing)", tooltip)
 

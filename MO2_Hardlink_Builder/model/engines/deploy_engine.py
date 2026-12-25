@@ -481,10 +481,10 @@ class DeploymentEngine:
         if not long_is_dir(self.profile_dir):
             blockers.append(f"Profile directory does not exist: {self.profile_dir}")
         if long_is_dir(self.mods_dir) and long_is_dir(self.game_root) and not same_volume([self.mods_dir, self.game_root]):
-            blockers.append("Mods and game root are not on the same volume; NTFS hardlinks are impossible.")
+            blockers.append("Mods and game root are not on the same volume. NTFS hardlinks are impossible.")
         fs = filesystem_name(self.game_root) if long_is_dir(self.game_root) else ""
         if fs and fs.lower() != "ntfs":
-            blockers.append(f"Game volume filesystem is {fs}; NTFS is required for hardlinks.")
+            blockers.append(f"Game volume filesystem is {fs}. NTFS is required for hardlinks.")
         procs = self._running()
         if procs:
             blockers.append("Running process blocks deployment: " + ", ".join(procs))
@@ -544,7 +544,7 @@ class DeploymentEngine:
         blockers = self._preflight_blockers()
         status = self.status()
         if status.get("state") == "Interrupted":
-            blockers.append("An interrupted operation exists; run Restore first.")
+            blockers.append("An interrupted operation exists. Run Restore first.")
         if status.get("state") == "Restoring":
             blockers.append("Restore is currently in progress.")
         if status.get("state") == "Clean":
@@ -875,16 +875,16 @@ class DeploymentEngine:
             if not staging.is_file() or not game.is_file():
                 return "", "Missing file for diff."
             if staging.stat().st_size > MAX_DIFF_BYTES or game.stat().st_size > MAX_DIFF_BYTES:
-                return "", "Large file; diff skipped (> 1 MiB)."
+                return "", "Large file. Diff skipped (> 1 MiB)."
             a = staging.read_bytes()
             b = game.read_bytes()
             if b"\x00" in a or b"\x00" in b:
-                return "", "Binary file; diff skipped."
+                return "", "Binary file. Diff skipped."
             try:
                 at = a.decode("utf-8")
                 bt = b.decode("utf-8")
             except UnicodeDecodeError:
-                return "", "Non-UTF-8 file; diff skipped."
+                return "", "Non-UTF-8 file. Diff skipped."
             lines = list(difflib.unified_diff(
                 at.splitlines(True), bt.splitlines(True),
                 fromfile="staged", tofile="game", n=1,
@@ -1645,7 +1645,7 @@ class DeploymentEngine:
                 raise RuntimeError("No deployment manifest found to reconcile.")
             blockers = self._preflight_blockers()
             if blockers:
-                raise RuntimeError("Redeploy blocked: " + "; ".join(blockers))
+                raise RuntimeError("Redeploy blocked: " + ". ".join(blockers))
 
             desired = self._scan_desired(manifest)
             plan = self._plan_reconcile(manifest, desired, target_paths)
@@ -2104,7 +2104,7 @@ class DeploymentEngine:
             if long_is_file(self.state_dir / "journal.txt"):
                 raise RuntimeError("Finish or clear the deployment journal before cleaning the baseline.")
             if self._active_run_session() is not None:
-                raise RuntimeError("A game run session is still active; finish the run before cleaning the baseline.")
+                raise RuntimeError("A game run session is still active. Finish the run before cleaning the baseline.")
             self._process_cache = None
             procs = self._running()
             if procs:
@@ -2218,7 +2218,7 @@ class DeploymentEngine:
             if long_is_file(self.state_dir / "journal.txt"):
                 raise RuntimeError("Finish or clear the deployment journal before refreshing the clean baseline.")
             if self._active_run_session() is not None:
-                raise RuntimeError("A game run session is still active; finish the run before refreshing the clean baseline.")
+                raise RuntimeError("A game run session is still active. Finish the run before refreshing the clean baseline.")
             self._process_cache = None
             procs = self._running()
             if procs:
@@ -2238,7 +2238,7 @@ class DeploymentEngine:
             )
             if data.get("skippedLinked"):
                 raise RuntimeError(
-                    "Game root contains linked files; cannot refresh clean baseline: "
+                    "Game root contains linked files. Cannot refresh clean baseline: "
                     + ", ".join(data["skippedLinked"])
                 )
             write_baseline(self.state_dir, data)
@@ -2685,12 +2685,12 @@ class DeploymentEngine:
             if state in ("Interrupted", "Restoring"):
                 raise RuntimeError("Previous operation is incomplete. Run Restore before deploying.")
             if state in ("Deployed", "Dirty"):
-                self.log("Existing deployment found; restoring it before the new Deploy.")
+                self.log("Existing deployment found. Restoring it before the new Deploy.")
                 self._restore_transaction(filter_sweep=True)
 
             plan = self._build_plan()
             if plan["blockers"]:
-                raise RuntimeError("Deploy blocked: " + "; ".join(plan["blockers"]))
+                raise RuntimeError("Deploy blocked: " + ". ".join(plan["blockers"]))
 
             baseline_captured = False
             if not baseline_present and not baseline_missing:
@@ -2700,7 +2700,7 @@ class DeploymentEngine:
                 )
                 if baseline_data.get("skippedLinked"):
                     raise RuntimeError(
-                        "Game root contains linked files; cannot capture clean baseline: "
+                        "Game root contains linked files. Cannot capture clean baseline: "
                         + ", ".join(baseline_data["skippedLinked"])
                     )
                 write_baseline(self.state_dir, baseline_data)

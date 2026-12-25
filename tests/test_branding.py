@@ -59,6 +59,30 @@ class BrandingTests(unittest.TestCase):
         release = (PROJECT / "package_release.py").read_text(encoding="utf-8")
         self.assertIn('f"MO2_Hardlink_Builder-{version}.zip"', release)
 
+    def test_user_visible_text_has_no_semicolons(self):
+        for path in (PROJECT / "README.md", PLUGIN / "README.md", PLUGIN / "UI_ARCHITECTURE.md"):
+            self.assertNotIn(";", path.read_text(encoding="utf-8"), str(path))
+        for path in sorted(PLUGIN.rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            docstrings = {
+                id(node.body[0].value)
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            }
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and id(node) not in docstrings
+                    and node.value != ";"
+                ):
+                    self.assertNotIn(";", node.value, f"{path}:{node.lineno}")
+
 
 if __name__ == "__main__":
     unittest.main()

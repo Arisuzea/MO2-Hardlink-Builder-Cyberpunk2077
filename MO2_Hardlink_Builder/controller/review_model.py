@@ -268,7 +268,7 @@ class ReviewTableData:
         return label
 
     def consequence_detail(self, row):
-        note = f"Legacy rule: {MAPPED_LABEL}; " if row.get("legacyKeepMapped") else ""
+        note = f"Legacy rule: {MAPPED_LABEL}. " if row.get("legacyKeepMapped") else ""
         return note + self._consequence_text(row)
 
     def _short_consequence_restore(self, row, status, action):
@@ -295,27 +295,27 @@ class ReviewTableData:
 
     def _restore_consequence_text(self, row, status, action):
         if row.get("informational") or status == "deleted_runtime":
-            return "Restore drops this manifest entry; no relink or restore from staging is needed"
+            return "Restore drops this manifest entry. No relink or restore from staging is needed"
         if status == "overwrite_conflict":
-            return ("Keep both: incoming game file is saved under reports; "
-                    "existing overwrite/ file is kept unchanged")
+            return ("Keep both: incoming game file is saved under reports. "
+                    "The existing overwrite/ file is kept unchanged")
         if status == "new_unmanaged":
             if action == "move_overwrite":
-                return "Move to overwrite/ once when Restore cleans the game root; relink_after_capture stays off"
+                return "Move to overwrite/ once when Restore cleans the game root. The relink_after_capture setting stays off"
             if action == "ignore":
-                return "Leave the file on disk; Restore drops no manifest entry for it"
+                return "Leave the file on disk. Restore drops no manifest entry for it"
             if action == "delete":
-                return "Delete after confirmation; basegame files are refused"
+                return "Delete after confirmation. Basegame files are refused"
         if status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL or row.get("ephemeral"):
             if action == "move_overwrite":
-                return "Move the log or ephemeral file to overwrite/ once; Restore does not relink"
+                return "Move the log or ephemeral file to overwrite/ once. Restore does not relink"
             if action == "delete":
-                return "Clean logs after confirmation; basegame files are refused"
+                return "Clean logs after confirmation. Basegame files are refused"
             return "Leave the log or ephemeral file in place in the game root"
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             if action == "move_overwrite":
-                return "Move the changed game file to overwrite/ once; Restore does not relink"
-            return "Leave the file on disk; Restore drops the manifest entry without touching the file"
+                return "Move the changed game file to overwrite/ once. Restore does not relink"
+            return "Leave the file on disk. Restore drops the manifest entry without touching the file"
         return "Restore will apply the selected action"
 
     def _short_consequence(self, row):
@@ -372,14 +372,14 @@ class ReviewTableData:
             if action == "ignore":
                 return "Leave unmanaged and hide from this review"
             if action == "delete":
-                return "Delete after confirmation; basegame files are refused"
+                return "Delete after confirmation. Basegame files are refused"
         if status == "pending_mod_collision":
-            return "Enabled mod owns this path; Redeploy before capture"
+            return "Enabled mod owns this path. Redeploy before capture"
         if status == "deleted_runtime":
             if action == "reuse":
                 return "Redeploy will restore the staged file"
             if action == "keep":
-                return "Keep the runtime deletion; staged copy moves to reports"
+                return "Keep the runtime deletion. Staged copy moves to reports"
         if status in ("refchange", "both_changed"):
             if action == "overwrite":
                 return "Redeploy overwrites staging, backs up staging, and relinks the game file"
@@ -389,7 +389,7 @@ class ReviewTableData:
             if action == "move_overwrite":
                 return "Move deployed game copy to overwrite and release the entry"
             if action == "delete":
-                return "Delete game copy; refused for unbacked baseline files"
+                return "Delete game copy. Refused for unbacked baseline files"
         if action == "overwrite":
             return "Redeploy will overwrite staging and back up the replaced file"
         if action == "reuse":
@@ -459,7 +459,7 @@ class ReviewTableData:
             if row.get("blockedReason"):
                 return _sentence(f"This file is {status.lower()}: {row.get('blockedReason')}")
             return _sentence(f"This file is {status.lower()} and needs no action")
-        return _sentence(f"This file is {status.lower()}; {self.consequence(row).lower()}")
+        return _sentence(f"This file is {status.lower()}. {self.consequence(row)}")
 
     def _action_tooltip(self, row):
         if self.mode == "deploy":
