@@ -12,7 +12,9 @@ for entry in (str(PLUGIN), str(PROJECT)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
-from controller.review_model import COLUMNS, ACTION_COLUMN, ReviewTableData  # noqa: E402
+from controller.review_model import (  # noqa: E402
+    COLUMNS, ACTION_COLUMN, ReviewTableData, review_settings_key,
+)
 
 
 def synthetic_rows(total=600):
@@ -561,6 +563,21 @@ class ReviewTableModelTests(unittest.TestCase):
         dialog = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
         self.assertIn("model.data_obj.sort_value(left.row(), left.column())", dialog)
         self.assertIn("model.data_obj.sort_value(right.row(), right.column())", dialog)
+
+    def test_review_header_settings_are_saved_per_window_type(self):
+        self.assertEqual(review_settings_key("header", "deploy", "Main"),
+                         "header/Main/deploy")
+        self.assertNotEqual(review_settings_key("header", "deploy", "Main"),
+                            review_settings_key("header", "restore", "Main"))
+        self.assertNotEqual(review_settings_key("header", "reconcile", "Main"),
+                            review_settings_key("header", "cleanup", "Main"))
+        source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn('self._settings.value(self._settings_key("header"))', source)
+        self.assertIn('self._settings.value(self._settings_key("geometry"))', source)
+        self.assertIn('self._settings_key("header"), self.table.horizontalHeader().saveState()', source)
+        self.assertIn('self._settings.setValue(self._settings_key("geometry")', source)
+        self.assertIn("def _settings_key(self, kind):", source)
+        self.assertNotIn("header/{suffix}", source)
 
     def test_redeploy_and_cleanup_rows_surface_sizes(self):
         redeploy_rows = [{

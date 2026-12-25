@@ -57,6 +57,10 @@ DEPLOY_ACTION_TOOLTIPS = {
 }
 
 
+def review_settings_key(kind, mode, profile_key):
+    return f"{kind}/{str(profile_key or 'default')}/{str(mode or 'redeploy')}"
+
+
 def chip_label(text) -> str:
     return str(text).replace("&", "&&")
 

@@ -64,6 +64,7 @@ from .review_model import (
     chip_tooltip,
     is_editable_column,
     overview_fields,
+    review_settings_key,
 )
 from .review_state import (
     ACTION_LABELS,
@@ -502,13 +503,12 @@ class ReviewDialog(QDialog):
         layout.addLayout(footer_row)
 
         self._settings = QSettings("MO2_Hardlink_Builder", "ReviewDialog")
-        suffix = self._profile_key or "default"
         try:
-            saved_header = self._settings.value(f"header/{suffix}")
+            saved_header = self._settings.value(self._settings_key("header"))
             if saved_header is not None:
                 header.restoreState(saved_header)
             if not self._ui_settings["reviewMaximized"]:
-                saved_geometry = self._settings.value(f"geometry/{suffix}")
+                saved_geometry = self._settings.value(self._settings_key("geometry"))
                 if saved_geometry is not None:
                     self.restoreGeometry(saved_geometry)
         except Exception:
@@ -703,16 +703,17 @@ class ReviewDialog(QDialog):
     def done(self, result):
         try:
             if self._settings is not None:
-                suffix = self._profile_key or "default"
                 if not self.isMaximized():
-                    self._settings.setValue(f"geometry/{suffix}", self.saveGeometry())
-                if not self.read_only:
-                    self._settings.setValue(
-                        f"header/{suffix}", self.table.horizontalHeader().saveState()
-                    )
+                    self._settings.setValue(self._settings_key("geometry"), self.saveGeometry())
+                self._settings.setValue(
+                    self._settings_key("header"), self.table.horizontalHeader().saveState()
+                )
         except Exception:
             pass
         super().done(result)
+
+    def _settings_key(self, kind):
+        return review_settings_key(kind, self.mode, self._profile_key)
 
     @staticmethod
     def _rows_from_model(model):
