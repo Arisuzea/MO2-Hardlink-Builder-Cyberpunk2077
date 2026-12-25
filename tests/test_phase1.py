@@ -380,6 +380,36 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(second["removed"], 0)
         self.assertEqual(second["harvested"], 0)
 
+    def test_restore_refuses_while_game_or_redmod_runs_before_touching_disk(self):
+        engine = self.f.engine()
+        engine.deploy()
+        game_before = tree_hash(self.f.game)
+        state_before = tree_hash(self.f.state)
+        with mock.patch(
+            "model.engines.deploy_engine.running_processes",
+            return_value=["Cyberpunk2077.exe", "redMod.exe"],
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "^Running process blocks restore: Cyberpunk2077.exe, redMod.exe$",
+            ):
+                engine.restore()
+        self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertEqual(tree_hash(self.f.state), state_before)
+
+    def test_restore_refuses_while_process_runs_before_creating_state(self):
+        game_before = tree_hash(self.f.game)
+        with mock.patch(
+            "model.engines.deploy_engine.running_processes",
+            return_value=["redMod.exe"],
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "^Running process blocks restore: redMod.exe$"
+            ):
+                self.f.engine().restore()
+        self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertFalse(self.f.state.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

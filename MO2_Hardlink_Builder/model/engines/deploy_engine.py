@@ -2859,6 +2859,10 @@ class DeploymentEngine:
         return result
 
     def restore(self, resolutions=None):
+        self._process_cache = None
+        running = self._running()
+        if running:
+            raise RuntimeError("Running process blocks restore: " + ", ".join(running))
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             return self._restore_transaction(resolutions)
