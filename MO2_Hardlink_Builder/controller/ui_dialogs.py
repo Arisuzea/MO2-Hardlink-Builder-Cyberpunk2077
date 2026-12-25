@@ -93,33 +93,33 @@ def save_ui_settings(values) -> dict:
 
 def action_tooltip(action: str, mode: str = "redeploy") -> str:
     if action == "overwrite":
-        return ("Set Overwrite: copy the runtime game file over the mod's staged file (saving the old staged file to reports) and redeploy it.")
+        return "Copy the runtime game file over the mod's staged file, saving the old staged file to reports, then redeploy it."
     if action == "reuse":
-        return "Set Reuse Staged File: restore the mod's staged file, backing up a replaced game copy first."
+        return "Restore the mod's staged file, backing up a replaced game copy first."
     if action == "keep":
         if mode == "cleanup":
-            return "Keep: remember the selected file as kept so it stops being reported as unclean and is skipped by refresh."
-        return "Set Keep Deleted: keep the runtime deletion and drop the manifest entry; the staged copy is saved to reports."
+            return "Stop reporting this file as unclean and skip it during refresh."
+        return "Leave the runtime deletion in place and drop the manifest entry. The staged copy is saved to reports."
     if action == "move":
-        return "Move to Overwrite: move the selected unclean file out of the game folder into overwrite/; an existing file there is replaced without a backup."
+        return "Move the selected unclean file out of the game folder into overwrite/. An existing file there is replaced without a backup."
     if action == "move_overwrite":
         if mode == "restore":
-            return "Move to Overwrite: move the game file into overwrite/ without relinking."
-        return "Move to Overwrite: save this file in overwrite/ and link it back as an Overwrite entry so it stops being reported."
+            return "Capture the game file into overwrite/ without relinking."
+        return "Save this file in overwrite/ and link it back as an Overwrite entry so it stops being reported."
     if action == "ignore":
         if mode == "redeploy":
-            return "Ignore: leave the file on disk and hide this exact unchanged copy from Redeploy; any edit makes it reappear."
-        return "Ignore: leave the file on disk; Restore does not touch it."
+            return "Leave the file on disk and hide this exact unchanged copy from Redeploy. Any edit makes it reappear."
+        return "Leave the file on disk. Restore does not touch it."
     if action == "delete":
         if mode == "cleanup":
-            return "Delete: permanently remove selected files from disk after confirmation; protected paths and rows no longer in the scan are refused."
+            return "Permanently remove selected files from disk after confirmation. Protected paths and rows no longer in the scan are refused."
         if mode == "restore":
-            return "Delete: remove the selected game file after confirmation; baseline and protected files are refused."
-        return "Delete: remove selected game files after confirmation at Apply; a baseline row with a verified backup is restored from that backup instead, and kept-deleted rows do not offer this choice."
+            return "Remove the selected game file after confirmation. Baseline and protected files are refused."
+        return "Remove selected game files after confirmation at Apply. A baseline row with a verified backup is restored from that backup instead, and kept-deleted rows do not offer this choice."
     if action == "delete_logs":
-        return "Clean: delete selected log and ephemeral files from the game folder after confirmation."
+        return "Remove selected log and ephemeral files from the game folder after confirmation."
     if action == "keep_both":
-        return "Keep Both: leave the existing overwrite/ file and save the incoming game file under reports."
+        return "Leave the existing overwrite/ file and save the incoming game file under reports."
     return ""
 
 
@@ -1042,7 +1042,7 @@ class SettingsDialog(QDialog):
         self.action_width_spin.setSingleStep(20)
         self.action_width_spin.setSuffix(" px")
         self.action_width_spin.setToolTip(
-            "Minimum width of the Action dropdown list; wide labels make it grow."
+            "Minimum width of the dropdown list. Wide labels make it grow."
         )
         review.addRow("Action menu width", self.action_width_spin)
         layout.addLayout(review)

@@ -19,10 +19,10 @@ STATE_CHIPS = ("To fix", "New", "Conflicts", "Kept", "Blocked")
 DEFAULT_BULK_SCOPE = "selected"
 EDITABLE_COLUMNS = (ACTION_COLUMN,)
 HEADER_TOOLTIPS = {
-    "File": "Game-root path of the file.",
-    "Mod": "Mod or owner that supplies the file.",
-    "Status": "What the scan found for the file.",
-    "Size": "Size of the file.",
+    "File": "Path inside the game root.",
+    "Mod": "Owner that supplies the file.",
+    "Status": "What the scan found.",
+    "Size": "Bytes on disk.",
 }
 ACTION_HEADER_TOOLTIPS = {
     "deploy": "What Deploy plans to do with the file.",
@@ -34,26 +34,26 @@ ACTION_HEADER_TOOLTIPS = {
 CHIP_TOOLTIPS = {
     "All": "Show every row.",
     "To fix": "Show rows that need a decision or repair.",
-    "New": "Show new files found in the game folder.",
-    "Conflicts": "Show rows with conflicting files.",
-    "Kept": "Show files marked kept in Clean-up.",
+    "New": "Show files added since the baseline.",
+    "Conflicts": "Show rows where a file or backup collides.",
+    "Kept": "Show rows left on disk.",
     "Blocked": "Show rows that cannot be changed.",
 }
 CANCEL_TOOLTIP = "Close this window without changing any files."
-CLEANUP_TOOLTIP = "Open Clean-up to review and remove unclean files."
+CLEANUP_TOOLTIP = "Open a review to mark files and remove them after confirmation."
 APPLY_TOOLTIPS = {
-    "deploy": "Deploy the planned files into the game root.",
-    "restore": "Apply the selected actions and restore the game root to Clean.",
-    "cleanup": "Apply the selected Clean-up actions after confirmation.",
-    "redeploy": "Apply the selected actions and redeploy the changed files.",
-    "reconcile": "Apply the selected actions and redeploy the changed files.",
+    "deploy": "Write the planned files into the game root.",
+    "restore": "Run the selected actions and return the game root to Clean.",
+    "cleanup": "Run the selected actions after confirmation.",
+    "redeploy": "Run the selected actions on the changed files and update the deployment.",
+    "reconcile": "Run the selected actions on the changed files and update the deployment.",
     "dry_run": "Continue with the previewed deployment plan.",
 }
 DEPLOY_ACTION_TOOLTIPS = {
-    "hardlink": "Deploy will hardlink this file into the game root.",
-    "copy": "Deploy will copy this file into the game root.",
-    "back up": "Deploy will back up the vanilla file before changing it.",
-    "generate": "Deploy will generate this file in overwrite/ and copy it to the game root.",
+    "hardlink": "Link this file from its mod folder into the game root.",
+    "copy": "Place an independent file in the game root.",
+    "back up": "Save the vanilla file before it changes.",
+    "generate": "Build this file in overwrite/ and put it in the game root.",
 }
 
 
@@ -465,9 +465,9 @@ class ReviewTableData:
         if self.mode == "deploy":
             action = self.action_label(row)
             if not action:
-                return "Deploy will not change this file."
+                return "No change is planned for this file."
             return DEPLOY_ACTION_TOOLTIPS.get(
-                action.lower(), _sentence(f"Deploy will {action.lower()} this file")
+                action.lower(), "The file will be handled as planned."
             )
         if self.mode == "cleanup":
             return _sentence(self.consequence(row))

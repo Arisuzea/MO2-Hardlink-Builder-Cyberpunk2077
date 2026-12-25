@@ -1841,7 +1841,7 @@ def build_toolbar_state(
                 state=state,
                 primary_label="Deploy",
                 primary_action="deploy",
-                primary_tooltip=f"Deploy active profile '{profile}' into {root}. Baseline is stale; Refresh Clean Baseline is available now.",
+                primary_tooltip=f"Active profile '{profile}' into {root}. Baseline is stale. Refresh Clean Baseline is available now.",
                 status_text=f"Cyberpunk 2077: Blocked · {baseline_warning}",
                 warning=True,
                 launch_enabled=False,
@@ -1850,7 +1850,7 @@ def build_toolbar_state(
             state=state,
             primary_label="Deploy",
             primary_action="deploy",
-            primary_tooltip=f"Deploy active profile '{profile}' into {root}. No drift or new files are pending.",
+            primary_tooltip=f"Active profile '{profile}' into {root}. No drift or new files are pending.",
             status_text="Cyberpunk 2077: Clean",
             warning=False,
             launch_enabled=False,
@@ -1872,8 +1872,8 @@ def build_toolbar_state(
             status_text += " · Review"
         if baseline_warning:
             status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
-        tooltip = f"Restore {root} to Clean state for profile '{profile}'. "
-        tooltip += f"{format_int(count)} deployed file(s); Restore will remove owned links and restore verified backups."
+        tooltip = f"Return {root} to Clean state for profile '{profile}'. "
+        tooltip += f"{format_int(count)} deployed file(s). Owned links are removed and verified backups restored."
         return ToolbarState(
             state=state,
             primary_label="Restore",
@@ -1894,10 +1894,10 @@ def build_toolbar_state(
         if baseline_warning:
             status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
         tooltip = (
-            f"State Dirty ({format_int(drift)} drift, {format_int(new)} new, "
+            f"Review the pending changes before returning {root} to Clean: {format_int(drift)} drift, {format_int(new)} new, "
             f"{format_int(blocked)} blocked"
             + (f", {reason}" if reason else "")
-            + f"): review before Restore {root}; protected files are never unlinked without verified backups."
+            + ". Protected files are never unlinked without verified backups."
         )
         return ToolbarState(
             state=state,
@@ -1916,7 +1916,7 @@ def build_toolbar_state(
             state=state,
             primary_label="Restore",
             primary_action="restore",
-            primary_tooltip=f"State Interrupted: Restore {root} before launching or deploying.",
+            primary_tooltip=f"State Interrupted. Return {root} to Clean before launching or deploying.",
             status_text="Cyberpunk 2077: Interrupted",
             warning=True,
             launch_enabled=False,
@@ -1945,7 +1945,7 @@ def build_toolbar_state(
         state=state,
         primary_label="Deploy",
         primary_action="deploy",
-        primary_tooltip=f"Deploy active profile '{profile}' into {root}.",
+        primary_tooltip=f"Active profile '{profile}' into {root}.",
         status_text=f"Cyberpunk 2077: {state}",
         warning=False,
         launch_enabled=False,

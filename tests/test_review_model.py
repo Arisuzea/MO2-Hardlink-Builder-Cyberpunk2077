@@ -138,6 +138,64 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("Keep Deleted -> Overwrite (modified)", detail)
         self.assertIn("capture to overwrite", data.tooltip(1).lower())
 
+    def test_tooltips_do_not_repeat_button_or_option_names(self):
+        import ast
+        from controller import review_model, ui_format
+
+        for name, tip in review_model.HEADER_TOOLTIPS.items():
+            self.assertNotIn(name.lower(), tip.lower(), (name, tip))
+        for name, tip in review_model.CHIP_TOOLTIPS.items():
+            self.assertNotIn(name.lower(), tip.lower(), (name, tip))
+        for key, tip in review_model.DEPLOY_ACTION_TOOLTIPS.items():
+            self.assertNotIn(key, tip.lower(), (key, tip))
+            self.assertNotIn("deploy will", tip.lower())
+        for mode, tip in review_model.APPLY_TOOLTIPS.items():
+            self.assertFalse(
+                tip.lower().startswith(("apply", "deploy", "restore", "clean", "redeploy")),
+                (mode, tip),
+            )
+        self.assertNotIn("cancel", review_model.CANCEL_TOOLTIP.lower())
+        self.assertNotIn("clean", review_model.CLEANUP_TOOLTIP.lower())
+
+        source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "action_tooltip"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<action_tooltip>", "exec"), namespace)
+        tip_for = namespace["action_tooltip"]
+        cases = (
+            ("overwrite", "redeploy", "Set Overwrite"),
+            ("reuse", "redeploy", "Set Reuse Staged File"),
+            ("keep", "redeploy", "Set Keep Deleted"),
+            ("keep", "cleanup", "Keep"),
+            ("move", "cleanup", "Move to Overwrite"),
+            ("move_overwrite", "restore", "Move to Overwrite"),
+            ("ignore", "redeploy", "Ignore"),
+            ("delete", "redeploy", "Delete"),
+            ("delete", "cleanup", "Delete"),
+            ("delete", "restore", "Delete"),
+            ("delete_logs", "redeploy", "Clean"),
+            ("keep_both", "redeploy", "Keep Both"),
+        )
+        for action, mode, label in cases:
+            tip = tip_for(action, mode)
+            self.assertTrue(tip.endswith("."), (action, mode, tip))
+            self.assertFalse(tip.lower().startswith(label.lower()), (action, mode, tip))
+            self.assertNotIn(":", tip, (action, mode, tip))
+        for state, label in (
+            ("Clean", "Deploy"), ("Deployed", "Restore"), ("Dirty", "Restore"),
+            ("Interrupted", "Restore"),
+        ):
+            toolbar = ui_format.build_toolbar_state(state, "Main", r"D:\Game", 2)
+            self.assertEqual(toolbar.primary_label, label)
+            self.assertFalse(toolbar.primary_tooltip.lower().startswith(label.lower()))
+        integration = (PLUGIN / "ui_integration.py").read_text(encoding="utf-8")
+        self.assertNotIn("Open review.", integration)
+        self.assertNotIn("Open Restore Review.", integration)
+
     def test_preview_tooltips_cover_headers_chips_cells_and_buttons_without_paths(self):
         from controller import review_model
 

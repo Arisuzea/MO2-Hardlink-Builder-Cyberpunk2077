@@ -474,7 +474,7 @@ class HardlinkController:
             self._review_button.setVisible(bool(self._status_strip.review_visible))
             self._review_button.setEnabled(not self._busy and bool(self._status_strip.review_visible))
             self._review_button.setToolTip(
-                f"{self._status_strip.review_count} actionable drift, new, or blocked file(s). Open review."
+                f"{self._status_strip.review_count} actionable drift, new, or blocked file(s)."
             )
         if self._restore_action_button is not None:
             label = self._status_strip.restore_action_label
@@ -483,7 +483,7 @@ class HardlinkController:
             self._restore_action_button.setEnabled(not self._busy and bool(label))
             if label:
                 self._restore_action_button.setToolTip(
-                    "Open Restore Review. No files are deleted until you confirm."
+                    "Review before any file is removed. Nothing changes until you confirm."
                 )
 
     def _set_busy(self, busy: bool) -> None:
