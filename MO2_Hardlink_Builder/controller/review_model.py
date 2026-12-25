@@ -308,10 +308,10 @@ class ReviewTableData:
                 return "Delete after confirmation. Basegame files are refused"
         if status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL or row.get("ephemeral"):
             if action == "move_overwrite":
-                return "Move the log or ephemeral file to overwrite/ once. Restore does not relink"
+                return "Move the log or temp file to overwrite/ once. Restore does not relink"
             if action == "delete":
                 return "Clean logs after confirmation. Basegame files are refused"
-            return "Leave the log or ephemeral file in place in the game root"
+            return "Leave the log or temp file in place in the game root"
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             if action == "move_overwrite":
                 return "Move the changed game file to overwrite/ once. Restore does not relink"

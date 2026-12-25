@@ -440,7 +440,7 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
         elif status == "new_unmanaged":
             next_text = f"{label}: new unmanaged file. Move to Overwrite captures it once without relinking."
         elif ephemeral or status == "ephemeral":
-            next_text = (f"{label}: log or ephemeral file. Move to Overwrite captures it once, "
+            next_text = (f"{label}: log or temp file. Move to Overwrite captures it once, "
                          "Ignore leaves it on disk, Clean deletes after confirmation.")
         elif status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             next_text = (f"{label}: target diverged or source missing. Move to Overwrite captures "

@@ -3,7 +3,7 @@
 import fnmatch
 
 PROTECTED_BASEGAME = "Protected Basegame"
-LOGS_EPHEMERAL = "Logs & Ephemeral"
+LOGS_EPHEMERAL = "Logs & Temp"
 LOAD_ORDER_REGISTRY = "Load Order & Mutable Registry"
 USER_CONFIGS = "User Configs & Persistent State"
 FRAMEWORKS_PLUGINS = "Frameworks & Plugins"

@@ -11,7 +11,7 @@ STATUS_LABELS = {
     "srcdeleted": "Staging source missing",
     "new_unmanaged": "New unmanaged",
     "pending_mod_collision": "Pending mod collision",
-    "ephemeral": "Logs & ephemeral",
+    "ephemeral": "Logs & Temp",
     "blocked": "Blocked",
     "protected": "Protected",
     "unclean": "Unclean",

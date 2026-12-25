@@ -22,7 +22,7 @@ def synthetic_rows(total=600):
     for i in range(total):
         if i % 6 == 0:
             rows.append({"key": f"r6/logs/run{i}.log", "path": f"r6/logs/run{i}.log",
-                         "status": "ephemeral", "method": "hardlink", "domain": "Logs & Ephemeral"})
+                         "status": "ephemeral", "method": "hardlink", "domain": "Logs & Temp"})
         elif i % 6 == 1:
             rows.append({"key": f"r6/config/a{i}.ini", "path": f"r6/config/a{i}.ini",
                          "status": "runtime_modified", "method": "copy",
@@ -359,8 +359,11 @@ class ReviewTableModelTests(unittest.TestCase):
     def test_filter_chip_labels_escape_ampersands(self):
         from controller.domains import DOMAINS, LOGS_EPHEMERAL
         from controller.review_model import STATE_CHIPS, chip_label
+        from controller.review_state import STATUS_LABELS
 
-        self.assertEqual(chip_label(LOGS_EPHEMERAL), "Logs && Ephemeral")
+        self.assertEqual(LOGS_EPHEMERAL, "Logs & Temp")
+        self.assertEqual(STATUS_LABELS["ephemeral"], "Logs & Temp")
+        self.assertEqual(chip_label(LOGS_EPHEMERAL), "Logs && Temp")
         for domain in DOMAINS:
             self.assertNotIn(" & ", chip_label(domain))
             if "&" in domain:

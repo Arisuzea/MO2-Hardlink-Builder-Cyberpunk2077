@@ -117,7 +117,7 @@ def action_tooltip(action: str, mode: str = "redeploy") -> str:
             return "Remove the selected game file after confirmation. Baseline and protected files are refused."
         return "Remove selected game files after confirmation at Apply. A baseline row with a verified backup is restored from that backup instead, and kept-deleted rows do not offer this choice."
     if action == "delete_logs":
-        return "Remove selected log and ephemeral files from the game folder after confirmation."
+        return "Remove selected log and temp files from the game folder after confirmation."
     if action == "keep_both":
         return "Leave the existing overwrite/ file and save the incoming game file under reports."
     return ""
@@ -623,7 +623,7 @@ class ReviewDialog(QDialog):
             elif action == "delete" and self.mode == "restore" and any(
                 (self.data.row_for_index(idx) or {}).get("domain") == LOGS_EPHEMERAL for idx in rows
             ):
-                text = f"Clean {len(rows)} selected log or ephemeral row(s)?"
+                text = f"Clean {len(rows)} selected log or temp row(s)?"
             else:
                 text = f"Apply Delete to {len(rows)} selected row(s)?"
             if not _confirm(self, "Confirm Delete", text):
