@@ -272,9 +272,9 @@ class Phase1EngineTests(unittest.TestCase):
             self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text)
         self.assertFalse(game_db.exists())
         self.assertFalse((self.f.overwrite / "bin/x64/plugins/cyber_engine_tweaks/mods/TestMod/db.sqlite3").exists())
-        # ignored noise stays untouched in the game root, never in overwrite
-        self.assertTrue((self.f.game / "r6/logs/run.log").is_file())
-        self.assertFalse((self.f.overwrite / "r6/logs/run.log").exists())
+        # Filtered log noise is swept to overwrite/ like other untracked files.
+        self.assertFalse((self.f.game / "r6/logs/run.log").exists())
+        self.assertEqual((self.f.overwrite / "r6/logs/run.log").read_text(encoding="utf-8"), "runtime log")
         self.assertGreaterEqual(result["harvested"], 2)
         self.assertEqual(result["ignored"], 0)
         self.assertEqual(result["whitelisted"], 0)

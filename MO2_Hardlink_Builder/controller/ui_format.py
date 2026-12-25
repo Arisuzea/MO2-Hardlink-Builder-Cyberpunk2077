@@ -761,7 +761,6 @@ def _restore_details(
     profile_name: str,
     game_root: Any,
     state: str,
-    harvest_filter_path: Optional[Any] = None,
 ) -> str:
     entries = _safe_dict(data.get("entries"))
     backups = _safe_dict(data.get("backups"))
@@ -777,8 +776,6 @@ def _restore_details(
         f"Generated files to remove: {format_int(len(generated))}",
         "Harvest behavior: files absent from clean_baseline.json and manifest.json are moved to overwrite/ with collision safety.",
     ]
-    if harvest_filter_path:
-        lines.append(f"Harvest filter file: {harvest_filter_path}")
     lines.extend(["", f"Deployed paths to remove ({format_int(len(entries))}):"])
     for key in entries:
         info = _safe_dict(entries[key])
@@ -868,7 +865,6 @@ def build_restore_preview(
     profile_name: str,
     game_root: Any,
     state: str = "Clean",
-    harvest_filter_path: Optional[Any] = None,
     manifest: Optional[Dict[str, Any]] = None,
 ) -> PreviewModel:
     if (not isinstance(plan, dict) or not plan
@@ -1097,7 +1093,6 @@ def build_restore_preview(
     deployed_remove = len(planned_remove) - generated_remove
     planned_restore = len(_safe_list(plan.get("planned_restore")))
     protected = int(plan.get("protected_basegame_deletions") or 0)
-    ignored_noise = len(_safe_list(plan.get("ignored_noise")))
     rows = (
         ("Profile", str(profile_name)),
         ("State", str(state)),
@@ -1132,7 +1127,7 @@ def build_restore_preview(
         subtitle=subtitle,
         rows=rows,
         warnings=tuple(warnings),
-        details=_restore_details(manifest_data, profile_name, game_root, state, harvest_filter_path),
+        details=_restore_details(manifest_data, profile_name, game_root, state),
         confirm_label="Restore",
         can_confirm=protected == 0,
         mode="restore",

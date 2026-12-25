@@ -67,7 +67,7 @@ class BaselineTests(unittest.TestCase):
         self.assertTrue(self.baseline_path().is_file())
         self.assertGreater(result["files"], 0)
 
-    def test_restore_ignores_noise_and_moves_runtime_configs_to_overwrite(self):
+    def test_restore_sweeps_noise_and_moves_runtime_configs_to_overwrite(self):
         engine = self.f.engine()
         engine.deploy()
         noise = {
@@ -88,9 +88,9 @@ class BaselineTests(unittest.TestCase):
             self.assertFalse((self.f.game / rel).exists(), rel)
             self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text)
         for rel, text in noise.items():
-            self.assertEqual((self.f.game / rel).read_text(encoding="utf-8"), text, rel)
-            self.assertFalse((self.f.overwrite / rel).exists(), rel)
-        self.assertGreaterEqual(result["harvested"], len(runtime))
+            self.assertFalse((self.f.game / rel).exists(), rel)
+            self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), text, rel)
+        self.assertGreaterEqual(result["harvested"], len(runtime) + len(noise))
 
     def test_baseline_capture_ignores_noise_files(self):
         self.f.write_game("r6/logs/pre-existing.log", "log")

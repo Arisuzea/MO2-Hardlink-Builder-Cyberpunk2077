@@ -16,6 +16,7 @@ for entry in (str(PLUGIN), str(PROJECT)):
 
 from controller import ui_format  # noqa: E402
 from model.engines.baseline import prune_empty_dirs  # noqa: E402
+from model.engines.path_utils import normalize_key  # noqa: E402
 from tests.test_phase1 import Fixture, tree_dirs  # noqa: E402
 
 MOD_REL = "r6/config/nested/deep/data.txt"
@@ -100,8 +101,9 @@ class RestoreFolderCleanupTests(unittest.TestCase):
         (self.f.game / MOD_REL).unlink()
         engine.reconcile(resolutions={MOD_KEY: "keep"})
         self.f.write_game(f"{NESTED_DIR}/runtime.log", "log")
-        restored = engine.restore()
-        self.assertTrue((self.f.game / f"{NESTED_DIR}/runtime.log").is_file())
+        log_rel = f"{NESTED_DIR}/runtime.log"
+        restored = engine.restore(resolutions={normalize_key(log_rel): "ignore"})
+        self.assertTrue((self.f.game / log_rel).is_file())
         self.assertFalse((self.f.game / MOD_REL).exists())
         self.assertGreater(restored["remaining_dirs"], 0)
         model = ui_format.build_result_summary(

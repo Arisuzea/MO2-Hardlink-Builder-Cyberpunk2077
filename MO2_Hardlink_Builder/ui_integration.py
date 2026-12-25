@@ -885,7 +885,6 @@ class HardlinkController:
                 context.profile_name,
                 context.game_root,
                 context.state,
-                PLUGIN_ROOT / "harvest_filters.txt",
                 manifest=data,
             )
             dialog = ReviewDialog(

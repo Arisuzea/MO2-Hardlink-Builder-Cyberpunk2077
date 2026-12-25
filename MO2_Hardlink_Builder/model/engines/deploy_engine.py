@@ -2662,7 +2662,7 @@ class DeploymentEngine:
                 self.game_root, self.overwrite_dir, self.state_dir,
                 self._harvest_filter(), self.log,
             )
-            result = restorer.execute(data)
+            result = restorer.execute(data, filter_sweep=True)
             if result["identity_conflicts"] or result["overwrite_conflicts"] or result["retained_backups"]:
                 save_state(self.state_dir, {"state": "Interrupted", "profile": self.profile_name,
                                             "gameRoot": str(self.game_root), "reason": reason})
@@ -2688,7 +2688,7 @@ class DeploymentEngine:
                 raise RuntimeError("Previous operation is incomplete. Run Restore before deploying.")
             if state in ("Deployed", "Dirty"):
                 self.log("Existing deployment found; restoring it before the new Deploy.")
-                self._restore_transaction()
+                self._restore_transaction(filter_sweep=True)
 
             plan = self._build_plan()
             if plan["blockers"]:
@@ -2795,7 +2795,7 @@ class DeploymentEngine:
         for name in ("manifest.json", "snapshot.txt", "journal.txt"):
             remove_file(self.state_dir / name)
 
-    def _restore_transaction(self, resolutions=None):
+    def _restore_transaction(self, resolutions=None, filter_sweep=False):
         state = load_state(self.state_dir).get("state", "Clean")
         if state == "Clean":
             data = self._load_deployment_data()
@@ -2819,7 +2819,7 @@ class DeploymentEngine:
                 self.game_root, self.overwrite_dir, self.state_dir,
                 self._harvest_filter(), self.log,
             )
-            result = restorer.execute(data, relink_after_capture=False, resolutions=resolutions)
+            result = restorer.execute(data, relink_after_capture=False, resolutions=resolutions, filter_sweep=filter_sweep)
             result["runtimeCapture"] = result.get("captured_runtime", [])
             try:
                 self._record_last_sweep({

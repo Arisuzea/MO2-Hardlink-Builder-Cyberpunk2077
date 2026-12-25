@@ -347,7 +347,7 @@ class RestoreEngine:
             else:
                 noise = []
                 untracked, _all_dirs = scan_game_tree(
-                    self.game_root, baseline, data, self.harvest_filter, noise_out=noise,
+                    self.game_root, baseline, data, None,
                     kept_keys=load_kept_keys(self.state_dir),
                 )
                 result["ignored_noise"] = sorted(str(rel) for rel, _key in noise)
@@ -366,7 +366,7 @@ class RestoreEngine:
         )
         return result
 
-    def execute(self, data: dict, relink_after_capture: bool = False, resolutions=None) -> dict:
+    def execute(self, data: dict, relink_after_capture: bool = False, resolutions=None, filter_sweep: bool = False) -> dict:
         entries = data.get("entries", {})
         generated = data.get("generated", {})
         backups = data.get("backups", {})
@@ -542,7 +542,7 @@ class RestoreEngine:
             return result
         noise = []
         untracked, all_dirs = scan_game_tree(
-            self.game_root, baseline, data, self.harvest_filter, noise_out=noise,
+            self.game_root, baseline, data, self.harvest_filter if filter_sweep else None,
             kept_keys=load_kept_keys(self.state_dir),
         )
         for rel, key in untracked:

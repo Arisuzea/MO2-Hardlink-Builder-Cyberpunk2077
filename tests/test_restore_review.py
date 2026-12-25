@@ -207,6 +207,39 @@ class RestoreResolutionEngineTests(unittest.TestCase):
         self.f = Fixture()
         self.addCleanup(self.f.cleanup)
 
+    def test_restore_sweeps_red4ext_and_cet_logs_so_next_deploy_succeeds(self):
+        engine = self.f.engine()
+        engine.deploy()
+        logs = (
+            "red4ext/logs/red4ext.log",
+            "bin/x64/plugins/cyber_engine_tweaks/logs/cyber_engine_tweaks.log",
+        )
+        for rel in logs:
+            self.f.write_game(rel, "runtime log")
+
+        restored = engine.restore()
+
+        self.assertEqual(restored["state"], "Clean")
+        for rel in logs:
+            self.assertFalse((self.f.game / rel).exists(), rel)
+            self.assertEqual((self.f.overwrite / rel).read_text(encoding="utf-8"), "runtime log")
+        self.assertEqual(self.f.engine().deploy()["state"], "Deployed")
+        self.assertFalse((self.f.game / "red4ext/logs").exists())
+        self.assertFalse((self.f.game / "bin/x64/plugins/cyber_engine_tweaks/logs").exists())
+
+    def test_deploy_over_existing_deployment_leaves_filtered_noise_in_game_root(self):
+        engine = self.f.engine()
+        engine.deploy()
+        self.f.write_game("r6/logs/run.log", "runtime log")
+
+        engine.deploy()
+
+        self.assertEqual((self.f.game / "r6/logs/run.log").read_text(encoding="utf-8"), "runtime log")
+        self.assertFalse((self.f.overwrite / "r6/logs/run.log").exists())
+        engine.restore()
+        self.assertFalse((self.f.game / "r6/logs/run.log").exists())
+        self.assertEqual((self.f.overwrite / "r6/logs/run.log").read_text(encoding="utf-8"), "runtime log")
+
     def test_ui_ignore_resolution_leaves_unmanaged_file_and_keeps_invariants(self):
         engine = self.f.engine()
         engine.deploy()
@@ -216,7 +249,8 @@ class RestoreResolutionEngineTests(unittest.TestCase):
         self.f.write_game(noise_rel, "runtime log")
         plan = engine.restore_preview()
         self.assertIn(normalize_key(untracked_rel), [normalize_key(k) for k in plan["planned_capture"]])
-        self.assertIn(noise_rel, [str(p).lower() for p in plan["ignored_noise"]])
+        self.assertIn(noise_rel, [str(p).lower() for p in plan["planned_capture"]])
+        self.assertEqual(plan["ignored_noise"], [])
         self.assertEqual(plan["protected_basegame_deletions"], 0)
 
         model = ui_format.build_restore_preview(
@@ -230,8 +264,8 @@ class RestoreResolutionEngineTests(unittest.TestCase):
         self.assertFalse(result["relink_after_capture"])
         self.assertEqual(result["protected_basegame_deletions"], 0)
         self.assertTrue((self.f.game / untracked_rel).is_file())
-        self.assertTrue((self.f.game / noise_rel).is_file())
-        self.assertFalse((self.f.overwrite / noise_rel).exists())
+        self.assertFalse((self.f.game / noise_rel).exists())
+        self.assertEqual((self.f.overwrite / noise_rel).read_text(encoding="utf-8"), "runtime log")
 
     def test_ui_clean_resolution_removes_noise_only(self):
         engine = self.f.engine()
@@ -248,8 +282,9 @@ class RestoreResolutionEngineTests(unittest.TestCase):
         result = engine.restore(resolutions=data.state.apply_resolutions())
         self.assertFalse(result["relink_after_capture"])
         self.assertEqual(result["protected_basegame_deletions"], 0)
-        self.assertGreaterEqual(result["cleaned_noise"], 1)
+        self.assertGreaterEqual(result["deleted_unmanaged"], 1)
         self.assertFalse((self.f.game / noise_rel).exists())
+        self.assertFalse((self.f.overwrite / noise_rel).exists())
 
 
 if __name__ == "__main__":
