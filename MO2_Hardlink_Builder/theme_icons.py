@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlparse
 from .qt_compat import (
     COMPOSITION_SOURCE_IN,
     EVENT_STYLE_CHANGE,
+    PALETTE_ACTIVE_GROUP,
     PALETTE_WINDOW_TEXT,
     QApplication,
     QColor,
@@ -48,11 +49,17 @@ def _active_stylesheet() -> str:
         return ""
 
 
+def _palette_color(palette, role):
+    if PALETTE_ACTIVE_GROUP is not None:
+        return palette.color(PALETTE_ACTIVE_GROUP, role)
+    return palette.color(role)
+
+
 def _text_color(widget):
     if widget is not None:
         try:
             widget.ensurePolished()
-            return widget.palette().color(widget.foregroundRole())
+            return _palette_color(widget.palette(), widget.foregroundRole())
         except Exception:
             pass
     try:
@@ -62,13 +69,13 @@ def _text_color(widget):
             style = app.style()
             if style is not None:
                 style.polish(probe)
-            return probe.palette().color(probe.foregroundRole())
+            return _palette_color(probe.palette(), probe.foregroundRole())
     except Exception:
         pass
     try:
         app = QApplication.instance()
         if app is not None:
-            return app.palette().color(PALETTE_WINDOW_TEXT)
+            return _palette_color(app.palette(), PALETTE_WINDOW_TEXT)
     except Exception:
         pass
     return QColor()

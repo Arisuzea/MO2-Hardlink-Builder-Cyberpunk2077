@@ -39,21 +39,29 @@ def _load_theme_icons():
             self.value = value
 
     class FakePalette:
-        def __init__(self, color):
+        def __init__(self, color, active_color=None):
             self.color_value = color
+            self.active_color = color if active_color is None else active_color
             self.role = None
+            self.group = None
 
-        def color(self, role):
-            self.role = role
+        def color(self, *args):
+            if len(args) == 2:
+                self.group, self.role = args
+                if self.group == "Active":
+                    return FakeColor(self.active_color)
+                return FakeColor(self.color_value)
+            self.role = args[0]
             return FakeColor(self.color_value)
 
     class FakeWidget:
-        def __init__(self, color):
+        def __init__(self, color, active_color=None):
             self.color_value = color
+            self.active_color = active_color
             self.role = "WindowText"
 
         def palette(self):
-            return FakePalette(self.color_value)
+            return FakePalette(self.color_value, self.active_color)
 
         def foregroundRole(self):
             return self.role
@@ -184,6 +192,7 @@ def _load_theme_icons():
         Widget=FakeWidget,
         COMPOSITION_SOURCE_IN="SourceIn",
         EVENT_STYLE_CHANGE="StyleChange",
+        PALETTE_ACTIVE_GROUP="Active",
         PALETTE_WINDOW_TEXT="WindowText",
     )
 
@@ -196,7 +205,7 @@ def _load_theme_icons():
     for name in (
         "QApplication", "QColor", "QIcon", "QPainter", "QPixmap", "QSize",
         "QTimer", "QObject", "QToolButton", "COMPOSITION_SOURCE_IN", "EVENT_STYLE_CHANGE",
-        "PALETTE_WINDOW_TEXT",
+        "PALETTE_ACTIVE_GROUP", "PALETTE_WINDOW_TEXT",
     ):
         setattr(qt_module, name, getattr(fake, name))
     sys.modules[f"{package_name}.qt_compat"] = qt_module
@@ -306,6 +315,17 @@ class ThemeIconBehaviorTests(unittest.TestCase):
                 self.assertEqual(pixmap.painter.mode, "SourceIn")
                 self.assertEqual([color.value for color in pixmap.painter.fills], ["#FF0909"])
                 self.assertTrue(pixmap.painter.ended)
+
+    def test_other_themes_tint_with_enabled_text_color_when_widget_is_disabled_or_inactive(self):
+        self.fake.QApplication.current = self.fake.QApplication(
+            "file:///D:/Modding/CP2077/Modlists/PunkCity/stylesheets/Netrunner.qss",
+            "#FFFFFF",
+        )
+        widget = self.fake.Widget("#707070", active_color="#FF0909")
+        icon = self.module.theme_icon("deploy", widget)
+        self.assertEqual(len(icon.pixmaps), len(SIZES))
+        for pixmap in icon.pixmaps:
+            self.assertEqual([color.value for color in pixmap.painter.fills], ["#FF0909"])
 
     def test_missing_widget_uses_styled_probe_and_default_is_mono(self):
         self.fake.QApplication.current = self.fake.QApplication("", "#EAEAEA")

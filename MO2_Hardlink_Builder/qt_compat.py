@@ -121,6 +121,7 @@ STYLE_CC_COMBOBOX = _enum_value(QStyle, "ComplexControl", "CC_ComboBox", None)
 STYLE_PE_INDICATOR_ARROW_DOWN = _enum_value(QStyle, "PrimitiveElement", "PE_IndicatorArrowDown", None)
 PM_FOCUS_FRAME_HMARGIN = _enum_value(QStyle, "PixelMetric", "PM_FocusFrameHMargin", None)
 EVENT_STYLE_CHANGE = _enum_value(QEvent, "Type", "StyleChange", None)
+PALETTE_ACTIVE_GROUP = _enum_value(QPalette, "ColorGroup", "Active", None)
 PALETTE_BUTTON_TEXT = _enum_value(QPalette, "ColorRole", "ButtonText", None)
 PALETTE_WINDOW_TEXT = _enum_value(QPalette, "ColorRole", "WindowText", None)
 COMPOSITION_SOURCE_IN = _enum_value(
@@ -146,5 +147,5 @@ __all__ = [
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
     "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "NO_EDIT_TRIGGERS", "ELIDE_MIDDLE",
     "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN", "PM_FOCUS_FRAME_HMARGIN",
-    "EVENT_STYLE_CHANGE", "PALETTE_BUTTON_TEXT", "PALETTE_WINDOW_TEXT", "COMPOSITION_SOURCE_IN",
+    "EVENT_STYLE_CHANGE", "PALETTE_ACTIVE_GROUP", "PALETTE_BUTTON_TEXT", "PALETTE_WINDOW_TEXT", "COMPOSITION_SOURCE_IN",
 ]
