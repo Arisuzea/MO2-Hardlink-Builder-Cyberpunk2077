@@ -8,13 +8,16 @@ try:
         QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
         QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
         QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-        QAbstractItemView, QStyleOptionComboBox, QToolTip,
+        QAbstractItemView, QStyleOptionComboBox, QToolTip, QApplication,
     )
     from PySide6.QtCore import (
         Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
         QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+        QSize, QEvent,
     )
-    from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
+    from PySide6.QtGui import (
+        QDragEnterEvent, QDropEvent, QIcon, QAction, QPixmap, QPainter, QColor, QPalette,
+    )
     QT_NAME = "PySide6"
 except ImportError:
     try:
@@ -25,13 +28,16 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-            QAbstractItemView, QStyleOptionComboBox, QToolTip,
+            QAbstractItemView, QStyleOptionComboBox, QToolTip, QApplication,
         )
         from PyQt6.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
             QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+            QSize, QEvent,
         )
-        from PyQt6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QAction
+        from PyQt6.QtGui import (
+            QDragEnterEvent, QDropEvent, QIcon, QAction, QPixmap, QPainter, QColor, QPalette,
+        )
         QT_NAME = "PyQt6"
     except ImportError:
         from PyQt5.QtWidgets import (
@@ -41,13 +47,16 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QAction, QScrollArea, QTableView, QSplitter, QStyledItemDelegate,
-            QHeaderView, QAbstractItemView, QStyleOptionComboBox, QToolTip,
+            QHeaderView, QAbstractItemView, QStyleOptionComboBox, QToolTip, QApplication,
         )
         from PyQt5.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
             QAbstractTableModel, QSortFilterProxyModel, QModelIndex, QSettings,
+            QSize, QEvent,
         )
-        from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon
+        from PyQt5.QtGui import (
+            QDragEnterEvent, QDropEvent, QIcon, QPixmap, QPainter, QColor, QPalette,
+        )
         QT_NAME = "PyQt5"
 
 _ALIGN = getattr(Qt, "AlignmentFlag", Qt)
@@ -111,6 +120,12 @@ STYLE_CE_COMBOBOX = _enum_value(QStyle, "ControlElement", "CE_ComboBox", None)
 STYLE_CC_COMBOBOX = _enum_value(QStyle, "ComplexControl", "CC_ComboBox", None)
 STYLE_PE_INDICATOR_ARROW_DOWN = _enum_value(QStyle, "PrimitiveElement", "PE_IndicatorArrowDown", None)
 PM_FOCUS_FRAME_HMARGIN = _enum_value(QStyle, "PixelMetric", "PM_FocusFrameHMargin", None)
+EVENT_STYLE_CHANGE = _enum_value(QEvent, "Type", "StyleChange", None)
+PALETTE_BUTTON_TEXT = _enum_value(QPalette, "ColorRole", "ButtonText", None)
+PALETTE_WINDOW_TEXT = _enum_value(QPalette, "ColorRole", "WindowText", None)
+COMPOSITION_SOURCE_IN = _enum_value(
+    QPainter, "CompositionMode", "CompositionMode_SourceIn", None
+)
 
 __all__ = [
     "QT_NAME", "QDialog", "QVBoxLayout", "QHBoxLayout", "QFormLayout", "QGridLayout",
@@ -119,9 +134,10 @@ __all__ = [
     "QSpinBox", "QTabWidget", "QWidget", "QListWidget", "QListWidgetItem",
     "QTextBrowser", "QToolBar", "QToolButton", "QMenu", "QSizePolicy", "QStyle", "QScrollArea",
     "QTableView", "QSplitter", "QStyledItemDelegate", "QHeaderView", "QAbstractItemView", "QToolTip",
+    "QApplication",
     "Qt", "QThread", "pyqtSignal", "QObject", "QWaitCondition", "QMutex", "QTimer",
-    "QAbstractTableModel", "QSortFilterProxyModel", "QModelIndex", "QSettings",
-    "QDragEnterEvent", "QDropEvent", "QIcon", "QAction",
+    "QAbstractTableModel", "QSortFilterProxyModel", "QModelIndex", "QSettings", "QSize", "QEvent",
+    "QDragEnterEvent", "QDropEvent", "QIcon", "QAction", "QPixmap", "QPainter", "QColor", "QPalette",
     "ALIGN_RIGHT", "ALIGN_LEFT", "ALIGN_TOP", "TEXT_SELECTABLE_BY_MOUSE",
     "WINDOW_MODAL", "TOOL_BUTTON_TEXT_BESIDE_ICON", "TOOL_BUTTON_MENU_BUTTON_POPUP",
     "WINDOW_FLAG_CLOSE", "WINDOW_MAXIMIZED", "DISPLAY_ROLE", "EDIT_ROLE", "TOOLTIP_ROLE", "DECORATION_ROLE",
@@ -130,4 +146,5 @@ __all__ = [
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
     "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "NO_EDIT_TRIGGERS", "ELIDE_MIDDLE",
     "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN", "PM_FOCUS_FRAME_HMARGIN",
+    "EVENT_STYLE_CHANGE", "PALETTE_BUTTON_TEXT", "PALETTE_WINDOW_TEXT", "COMPOSITION_SOURCE_IN",
 ]

@@ -6,12 +6,12 @@ import mobase
 
 from .model.version import PLUGIN_VERSION
 from .qt_compat import QIcon
+from .theme_icons import theme_icon
 
 
 class _FallbackTool(mobase.IPluginTool):
     _action = "deploy"
     _label = "Deploy"
-    _icon_name = "deploy.png"
 
     def __init__(self):
         super().__init__()
@@ -64,7 +64,9 @@ class _FallbackTool(mobase.IPluginTool):
         return f"MO2 Hardlinker [Cyberpunk 2077]: {self._label}"
 
     def icon(self) -> QIcon:
-        return QIcon(str(Path(__file__).resolve().parent / "icons" / self._icon_name))
+        if self._action == "settings":
+            return QIcon(str(Path(__file__).resolve().parent / "icons" / "settings.png"))
+        return theme_icon(self._action, self._parent)
 
     def display(self) -> None:
         from .ui_integration import show_fallback_action
@@ -75,16 +77,13 @@ class _FallbackTool(mobase.IPluginTool):
 class FallbackDeployTool(_FallbackTool):
     _action = "deploy"
     _label = "Deploy"
-    _icon_name = "deploy.png"
 
 
 class FallbackRestoreTool(_FallbackTool):
     _action = "restore"
     _label = "Restore"
-    _icon_name = "restore.png"
 
 
 class FallbackSettingsTool(_FallbackTool):
     _action = "settings"
     _label = "Settings"
-    _icon_name = "settings.png"

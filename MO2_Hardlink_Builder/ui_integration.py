@@ -18,7 +18,6 @@ from .qt_compat import (
     QToolBar,
     QToolButton,
     TOOL_BUTTON_MENU_BUTTON_POPUP,
-    TOOL_BUTTON_TEXT_BESIDE_ICON,
 )
 from .controller.external_rules import load_rules
 from .controller.game_integration import (
@@ -68,6 +67,7 @@ from .model.state import (  # noqa: E402
     pid_running,
     read_json,
 )
+from .theme_icons import ThemeWatcher, theme_icon
 
 _TOOLBAR_ACTIVE = True
 _CONTROLLERS: Dict[int, "HardlinkController"] = {}
@@ -123,6 +123,8 @@ class HardlinkController:
         self._toolbar_installed = False
         self._toolbar_button = None
         self._redeploy_button = None
+        self._toolbar = None
+        self._theme_watcher = None
         self._menu = None
         self._actions: Dict[str, QAction] = {}
         self._status_label = None
@@ -164,10 +166,6 @@ class HardlinkController:
         self._status_strip = build_status_strip("Clean", "", self._game_root, 0)
 
     # ---------- context and state ----------
-
-    @staticmethod
-    def _icons_dir() -> Path:
-        return PLUGIN_ROOT / "icons"
 
     def _context(self) -> Context:
         profile = self.organizer.profile()
@@ -258,6 +256,7 @@ class HardlinkController:
             installed = False
         self._toolbar_installed = bool(installed)
         set_toolbar_active(self._toolbar_installed)
+        self._watch_theme(main_window)
         self._apply_toolbar_state()
         QTimer.singleShot(600, self._run_startup_sweep)
         return self._toolbar_installed
@@ -320,9 +319,7 @@ class HardlinkController:
         button = QToolButton(toolbar)
         button.setObjectName(PRIMARY_BUTTON_NAME)
         button.setAutoRaise(True)
-        button.setToolButtonStyle(TOOL_BUTTON_TEXT_BESIDE_ICON)
         button.setPopupMode(TOOL_BUTTON_MENU_BUTTON_POPUP)
-        button.setIconSize(toolbar.iconSize())
 
         menu = QMenu(button)
         menu.setObjectName("cyberpunkHardlinkMenu")
@@ -352,10 +349,8 @@ class HardlinkController:
         redeploy = QToolButton(toolbar)
         redeploy.setObjectName("cyberpunkHardlinkRedeployButton")
         redeploy.setAutoRaise(True)
-        redeploy.setToolButtonStyle(TOOL_BUTTON_TEXT_BESIDE_ICON)
-        redeploy.setIconSize(toolbar.iconSize())
         redeploy.setText("Redeploy")
-        redeploy.setIcon(QIcon(str(self._icons_dir() / "deploy.png")))
+        redeploy.setIcon(theme_icon("redeploy", redeploy))
         redeploy.setToolTip("Apply only the changed files to the current deployment")
         redeploy.clicked.connect(self._on_redeploy_clicked)
 
@@ -376,10 +371,55 @@ class HardlinkController:
             toolbar.addWidget(button)
             toolbar.addWidget(redeploy)
 
+        self._toolbar = toolbar
         self._toolbar_button = button
         self._redeploy_button = redeploy
         self._menu = menu
+        self._sync_toolbar_buttons()
+        try:
+            toolbar.toolButtonStyleChanged.connect(self._sync_toolbar_buttons)
+            toolbar.iconSizeChanged.connect(self._sync_toolbar_buttons)
+        except Exception:
+            pass
         return True
+
+    def _sync_toolbar_buttons(self, *_args) -> None:
+        toolbar = self._toolbar
+        if toolbar is None:
+            return
+        try:
+            style = toolbar.toolButtonStyle()
+        except Exception:
+            return
+        try:
+            size = toolbar.iconSize()
+        except Exception:
+            size = None
+        for button in (self._toolbar_button, self._redeploy_button):
+            if button is None:
+                continue
+            try:
+                button.setToolButtonStyle(style)
+                if size is not None:
+                    button.setIconSize(size)
+            except Exception:
+                pass
+
+    def _watch_theme(self, main_window) -> None:
+        try:
+            if self._theme_watcher is None:
+                self._theme_watcher = ThemeWatcher(self._reapply_theme_icons, main_window)
+            for widget in (
+                main_window, self._toolbar, self._toolbar_button, self._redeploy_button
+            ):
+                if widget is not None:
+                    widget.installEventFilter(self._theme_watcher)
+        except Exception:
+            pass
+
+    def _reapply_theme_icons(self) -> None:
+        self._sync_toolbar_buttons()
+        self._apply_toolbar_state()
 
     # ---------- toolbar state ----------
 
@@ -466,11 +506,9 @@ class HardlinkController:
             if model.warning:
                 icon = standard_icon(self._toolbar_button, "SP_MessageBoxWarning")
             elif model.state == "Clean":
-                icon = QIcon(str(self._icons_dir() / "deploy.png"))
+                icon = theme_icon("deploy", self._toolbar_button)
             elif model.state in ("Deployed", "Dirty", "Interrupted"):
-                icon = QIcon(str(self._icons_dir() / "restore.png"))
-            if icon.isNull() and model.state == "Clean":
-                icon = QIcon(str(self._icons_dir() / "deploy.png"))
+                icon = theme_icon("restore", self._toolbar_button)
             if icon.isNull() and model.state in ("Deployed", "Dirty", "Interrupted"):
                 icon = standard_icon(self._toolbar_button, "SP_MessageBoxWarning")
             self._toolbar_button.setIcon(icon)
@@ -481,6 +519,7 @@ class HardlinkController:
                 self._menu.setEnabled(not self._busy)
 
         if self._redeploy_button is not None:
+            self._redeploy_button.setIcon(theme_icon("redeploy", self._redeploy_button))
             self._redeploy_button.setEnabled((not self._busy) and model.redeploy_enabled)
 
         for key, action in self._actions.items():
