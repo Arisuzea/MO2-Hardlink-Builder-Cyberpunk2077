@@ -8,7 +8,7 @@ try:
         QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
         QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
         QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-        QAbstractItemView, QStyleOptionComboBox,
+        QAbstractItemView, QStyleOptionComboBox, QToolTip,
     )
     from PySide6.QtCore import (
         Qt, QThread, Signal as pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -25,7 +25,7 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QScrollArea, QTableView, QSplitter, QStyledItemDelegate, QHeaderView,
-            QAbstractItemView, QStyleOptionComboBox,
+            QAbstractItemView, QStyleOptionComboBox, QToolTip,
         )
         from PyQt6.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -41,7 +41,7 @@ except ImportError:
             QSpinBox, QTabWidget, QWidget, QListWidget, QListWidgetItem,
             QTextBrowser, QToolBar, QToolButton, QMenu, QSizePolicy, QStyle,
             QAction, QScrollArea, QTableView, QSplitter, QStyledItemDelegate,
-            QHeaderView, QAbstractItemView, QStyleOptionComboBox,
+            QHeaderView, QAbstractItemView, QStyleOptionComboBox, QToolTip,
         )
         from PyQt5.QtCore import (
             Qt, QThread, pyqtSignal, QObject, QWaitCondition, QMutex, QTimer,
@@ -110,6 +110,7 @@ ELIDE_MIDDLE = _enum_value(Qt, "TextElideMode", "ElideMiddle", 3)
 STYLE_CE_COMBOBOX = _enum_value(QStyle, "ControlElement", "CE_ComboBox", None)
 STYLE_CC_COMBOBOX = _enum_value(QStyle, "ComplexControl", "CC_ComboBox", None)
 STYLE_PE_INDICATOR_ARROW_DOWN = _enum_value(QStyle, "PrimitiveElement", "PE_IndicatorArrowDown", None)
+PM_FOCUS_FRAME_HMARGIN = _enum_value(QStyle, "PixelMetric", "PM_FocusFrameHMargin", None)
 
 __all__ = [
     "QT_NAME", "QDialog", "QVBoxLayout", "QHBoxLayout", "QFormLayout", "QGridLayout",
@@ -117,7 +118,7 @@ __all__ = [
     "QMessageBox", "QCheckBox", "QProgressBar", "QProgressDialog", "QComboBox",
     "QSpinBox", "QTabWidget", "QWidget", "QListWidget", "QListWidgetItem",
     "QTextBrowser", "QToolBar", "QToolButton", "QMenu", "QSizePolicy", "QStyle", "QScrollArea",
-    "QTableView", "QSplitter", "QStyledItemDelegate", "QHeaderView", "QAbstractItemView",
+    "QTableView", "QSplitter", "QStyledItemDelegate", "QHeaderView", "QAbstractItemView", "QToolTip",
     "Qt", "QThread", "pyqtSignal", "QObject", "QWaitCondition", "QMutex", "QTimer",
     "QAbstractTableModel", "QSortFilterProxyModel", "QModelIndex", "QSettings",
     "QDragEnterEvent", "QDropEvent", "QIcon", "QAction",
@@ -128,5 +129,5 @@ __all__ = [
     "DESCENDING_ORDER", "FORM_ALL_NON_FIXED", "FORM_DONT_WRAP",
     "SIZE_POLICY_EXPANDING", "SIZE_POLICY_MINIMUM_EXPANDING",
     "QStyleOptionComboBox", "EDIT_TRIGGERS_SINGLE_CLICK", "NO_EDIT_TRIGGERS", "ELIDE_MIDDLE",
-    "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN",
+    "STYLE_CE_COMBOBOX", "STYLE_CC_COMBOBOX", "STYLE_PE_INDICATOR_ARROW_DOWN", "PM_FOCUS_FRAME_HMARGIN",
 ]

@@ -15,6 +15,7 @@ from ..qt_compat import (
     HORIZONTAL,
     NO_EDIT_TRIGGERS,
     NO_SELECTION,
+    PM_FOCUS_FRAME_HMARGIN,
     SELECT_ROWS,
     TEXT_SELECTABLE_BY_MOUSE,
     TOOLTIP_ROLE,
@@ -46,6 +47,7 @@ from ..qt_compat import (
     QStyledItemDelegate,
     QTableView,
     QTimer,
+    QToolTip,
     QVBoxLayout,
     QWidget,
     Qt,
@@ -265,6 +267,26 @@ class ReviewFilterProxy(QSortFilterProxyModel):
         return super().lessThan(left, right)
 
 
+class ReviewNameDelegate(QStyledItemDelegate):
+    def helpEvent(self, event, view, option, index):
+        if event is not None and index.isValid():
+            text = str(index.data(DISPLAY_ROLE) or "")
+            if text:
+                margin = 0
+                try:
+                    if PM_FOCUS_FRAME_HMARGIN is not None:
+                        margin = int(view.style().pixelMetric(PM_FOCUS_FRAME_HMARGIN, option, view))
+                except Exception:
+                    margin = 0
+                width = max(1, option.rect.width() - 2 * (margin + 1))
+                elided = option.fontMetrics.elidedText(text, view.textElideMode(), width)
+                if elided != text:
+                    QToolTip.showText(event.globalPos(), text, view)
+                    return True
+            QToolTip.hideText()
+        return super().helpEvent(event, view, option, index)
+
+
 class ReviewActionDelegate(QStyledItemDelegate):
     """Click/edit Action editor using native QComboBox, no persistent row widgets."""
 
@@ -430,6 +452,8 @@ class ReviewDialog(QDialog):
         for column, width_value in ((1, 165), (2, 140), (3, 90), (4, 180)):
             if column < self.data.column_count():
                 header.resizeSection(column, width_value)
+        for column in (0, 1):
+            self.table.setItemDelegateForColumn(column, ReviewNameDelegate(self))
         if not self.read_only:
             self.table.setItemDelegateForColumn(
                 ACTION_COLUMN,

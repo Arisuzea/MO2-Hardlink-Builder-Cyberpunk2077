@@ -564,6 +564,20 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("model.data_obj.sort_value(left.row(), left.column())", dialog)
         self.assertIn("model.data_obj.sort_value(right.row(), right.column())", dialog)
 
+    def test_name_cells_show_tooltip_only_when_elided(self):
+        data = ReviewTableData(synthetic_rows(20), mode="redeploy")
+        self.assertEqual(data.tooltip(1, 0), "")
+        self.assertEqual(data.tooltip(1, 1), "")
+        source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("class ReviewNameDelegate(QStyledItemDelegate):", source)
+        self.assertIn("for column in (0, 1):", source)
+        self.assertIn(
+            "self.table.setItemDelegateForColumn(column, ReviewNameDelegate(self))", source
+        )
+        self.assertIn("option.fontMetrics.elidedText(text, view.textElideMode(), width)", source)
+        self.assertIn("if elided != text:", source)
+        self.assertIn("QToolTip.showText(event.globalPos(), text, view)", source)
+
     def test_review_header_settings_are_saved_per_window_type(self):
         self.assertEqual(review_settings_key("header", "deploy", "Main"),
                          "header/Main/deploy")
