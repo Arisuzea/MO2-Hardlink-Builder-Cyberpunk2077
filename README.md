@@ -10,7 +10,7 @@ Version 1.0.0.
 2. Each mod file is placed in the game folder as an NTFS hardlink where safe. A hardlink is another path to the same file data, so it takes no second copy. A fallback copy is made only when a hardlink fails. Overwrite is the highest-priority source.
 3. Deploy records every touched path in the profile's deployment record. Generated `archive/pc/mod/modlist.txt` is written to Overwrite and placed in the game root.
 4. While deployed, MO2 launches of the game executable, `REDprelauncher.exe`, and `redMod.exe` are refused. Start the game with `Launch Directly`.
-5. When the game or a launched tool exits, the plugin moves new runtime files to Overwrite and ignores noise-filtered files. It reports edits to deployed files as drift.
+5. When the game or a launched tool exits, the plugin moves new runtime files to Overwrite and ignores noise-filtered files. It reports edited deployed files as desynced files on disk.
 6. `Redeploy` reviews changed mods, load order, or runtime files and updates only differences from the current deployment. `Restore` removes deployed links, restores verified backups, captures untracked files, and prunes empty non-baseline folders. `Clean-up Baseline` handles leftover files in a clean game root by moving them to Overwrite, remembering them as kept, or deleting them permanently.
 
 **Terms used in this guide**
@@ -19,6 +19,7 @@ Version 1.0.0.
 - **Hardlink**: a second path to the same file data on an NTFS volume. Editing through either path edits the same bytes.
 - **Overwrite**: the mod folder named `Overwrite` in MO2. The plugin reads it as the highest priority source during Deploy.
 - **Clean baseline**: the recorded vanilla game files and game executable fingerprint. Restore uses it to tell original files apart from files created later.
+- **Desynced files**: files on disk that no longer match the clean baseline or the active deployment. Review or restore them before returning to a clean state.
 - **Deployment**: the links, fallback copies, vanilla backups, and generated archive modlist output recorded for the current profile.
 
 ## Requirements
@@ -66,7 +67,7 @@ The release zip contains the plugin folder, `LICENSE`, and `README.md`. No Pytho
 
 ## While Deployed
 
-Review the toolbar status strip. `Cyberpunk 2077: Clean` means nothing is deployed. `Cyberpunk 2077: Deployed` or `Cyberpunk 2077: Deployed (N files)` means links are in place, with counts such as `pending mod changes`, `drift`, `new`, `blocked`, and `Review` when present. `Dirty` means review is needed for drift, new files, or blocked rows. `Interrupted` means the previous operation did not finish. `Deploying`, `Restoring`, and `Working` appear while an operation runs. Close the game and run `Restore` to recover from an interrupt. State is saved per MO2 profile. While deployed, the main toolbar button is `Restore`. When shown on the strip, `Undo Deploy` and `Restore to Clean` open the same Restore flow. A `Review (N)` button appears when drift, new files, or blocked rows need attention. Baseline staleness shows `Cyberpunk 2077: Blocked · <reason>`.
+Review the toolbar status strip. `Cyberpunk 2077: Clean` means nothing is deployed. `Cyberpunk 2077: Deployed` or `Cyberpunk 2077: Deployed (N files)` means links are in place, with counts such as `pending mod changes`, `desynced`, `new`, `blocked`, and `Review` when present. `Cyberpunk 2077: Unmanaged files on game root` means review is needed for desynced, new, or blocked files. `Interrupted` means the previous operation did not finish. `Deploying`, `Restoring`, and `Working` appear while an operation runs. Close the game and run `Restore` to recover from an interrupt. State is saved per MO2 profile. While deployed, the main toolbar button is `Restore`. When shown on the strip, `Undo Deploy` and `Restore to Clean` open the same Restore flow. A `Review (N)` button appears when desynced, new, or blocked files need attention. Baseline staleness shows `Cyberpunk 2077: Blocked · <reason>`.
 
 **Runtime files on game exit and tool exit**
 

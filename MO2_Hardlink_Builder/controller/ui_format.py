@@ -483,7 +483,7 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
     elif mode == "restore":
         lines.append("Hardlink rule: Restore does not relink captured files after capture.")
     elif method != "copy":
-        lines.append("Hardlink rule: in-place edits reflect directly in staging and are not flagged as drift.")
+        lines.append("Hardlink rule: in-place edits reflect directly in staging and do not count as desynced files.")
     lines.append(f"Next: {next_text}")
     return "\n".join(lines)
 
@@ -532,7 +532,7 @@ def _badge_for_domain(domain: str, rows: Sequence[Any]) -> DomainBadge:
             FRAMEWORKS_PLUGINS: "Frameworks",
             USER_CONFIGS: "Configs",
         }.get(domain, domain)
-        text = f"{prefix}: {format_int(count)} drift"
+        text = f"{prefix}: {format_int(count)} desynced"
         if blocked:
             text = f"{prefix}: {format_int(count)} blocked"
         if domain == LOAD_ORDER_REGISTRY:
@@ -1873,7 +1873,7 @@ def build_toolbar_state(
         if pending:
             parts.append(f"{format_int(pending)} pending mod changes")
         if drift:
-            parts.append(f"{format_int(drift)} drift")
+            parts.append(f"{format_int(drift)} desynced")
         if new:
             parts.append(f"{format_int(new)} new")
         if blocked:
@@ -1995,6 +1995,11 @@ def build_status_strip(
         warning=toolbar.warning,
         review_count=actionable,
     )
+
+
+def review_tooltip_text(count: Any) -> str:
+    files = int(count or 0)
+    return f"{format_int(files)} desynced file{'s' if files != 1 else ''} on disk."
 
 
 def clean_error_message(message: Any) -> str:

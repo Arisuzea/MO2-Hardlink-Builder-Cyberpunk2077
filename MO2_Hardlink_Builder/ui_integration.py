@@ -50,6 +50,7 @@ from .controller.ui_format import (
     build_toolbar_state,
     clean_error_message,
     format_report_payload,
+    review_tooltip_text,
 )
 from .controller.ui_progress import OperationProgress, OperationWorker
 from .controller.ui_progress_trackers import (
@@ -541,7 +542,7 @@ class HardlinkController:
             self._review_button.setVisible(bool(self._status_strip.review_visible))
             self._review_button.setEnabled(not self._busy and bool(self._status_strip.review_visible))
             self._review_button.setToolTip(
-                f"{self._status_strip.review_count} actionable drift, new, or blocked file(s)."
+                review_tooltip_text(self._status_strip.review_count)
             )
         if self._restore_action_button is not None:
             label = self._status_strip.restore_action_label
@@ -1042,7 +1043,7 @@ class HardlinkController:
                 plan, context.profile_name, context.game_root, context.state, rules
             )
             if not model.review or not model.review.rows:
-                self._status_message("No actionable drift or new files to review.", 5000)
+                self._status_message("No desynced or new files to review.", 5000)
                 return
             dialog = ReviewDialog(model, self.main_window, profile_key=context.profile_name)
             dialog.exec()

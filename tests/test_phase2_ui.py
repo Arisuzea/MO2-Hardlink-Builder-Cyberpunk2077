@@ -120,7 +120,7 @@ class Phase2UiTests(unittest.TestCase):
         deployed = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 1234, pending_count=3)
         self.assertEqual(deployed.status_text, "Cyberpunk 2077: Deployed (1,234 files) · 3 pending mod changes")
         drift = ui_format.build_toolbar_state("Deployed", "Main", r"D:\Game", 100, drift_count=2, new_count=1)
-        self.assertIn("2 drift, 1 new", drift.status_text)
+        self.assertIn("2 desynced, 1 new", drift.status_text)
         self.assertIn("Review", drift.status_text)
         self.assertTrue(drift.review_visible)
         dirty = ui_format.build_toolbar_state("Dirty", "Main", r"D:\Game", 0, drift_count=1, blocked_count=2)
@@ -137,11 +137,11 @@ class Phase2UiTests(unittest.TestCase):
         ]
         badges = {badge.domain: badge for badge in ui_format.build_domain_badges(rows)}
         self.assertEqual(badges[PROTECTED_BASEGAME].text, "Basegame: 1 blocked")
-        self.assertEqual(badges[LOAD_ORDER_REGISTRY].text, "Registry: 1 drift")
+        self.assertEqual(badges[LOAD_ORDER_REGISTRY].text, "Registry: 1 desynced")
         self.assertEqual(badges[LOGS_EPHEMERAL].text, "Logs: 1 to overwrite")
         self.assertIn("Move to Overwrite", badges[LOGS_EPHEMERAL].tooltip)
-        self.assertEqual(badges[USER_CONFIGS].text, "Configs: 1 drift")
-        self.assertEqual(badges[FRAMEWORKS_PLUGINS].text, "Frameworks: 1 drift")
+        self.assertEqual(badges[USER_CONFIGS].text, "Configs: 1 desynced")
+        self.assertEqual(badges[FRAMEWORKS_PLUGINS].text, "Frameworks: 1 desynced")
         self.assertTrue(badges[PROTECTED_BASEGAME].blocked)
 
     def test_status_pill_states(self):
@@ -149,7 +149,7 @@ class Phase2UiTests(unittest.TestCase):
         self.assertEqual(clean.pill_text, "Cyberpunk 2077: Clean")
         deployed = ui_format.build_status_strip("Deployed", "Main", r"D:\Game", 100, drift_count=2)
         self.assertIn("Deployed (100 files)", deployed.pill_text)
-        self.assertIn("2 drift", deployed.pill_text)
+        self.assertIn("2 desynced", deployed.pill_text)
         dirty = ui_format.build_status_strip("Dirty", "Main", r"D:\Game", 0, blocked_count=1)
         self.assertEqual(dirty.pill_text, "Cyberpunk 2077: Unmanaged files on game root")
         stale = ui_format.build_status_strip(
@@ -175,6 +175,14 @@ class Phase2UiTests(unittest.TestCase):
         blocked = ui_format.build_status_strip("Dirty", "Main", r"D:\Game", 0, blocked_count=2)
         self.assertTrue(blocked.review_visible)
         self.assertEqual(blocked.review_label, "Review (2)")
+        self.assertEqual(
+            ui_format.review_tooltip_text(43),
+            "43 desynced files on disk.",
+        )
+        self.assertEqual(
+            ui_format.review_tooltip_text(1),
+            "1 desynced file on disk.",
+        )
 
     def test_undo_deploy_and_restore_to_clean_labels(self):
         clean_deploy = ui_format.build_status_strip(
