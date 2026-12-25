@@ -410,6 +410,23 @@ class Phase1EngineTests(unittest.TestCase):
         self.assertEqual(tree_hash(self.f.game), game_before)
         self.assertFalse(self.f.state.exists())
 
+    def test_deploy_refuses_automatic_restore_while_process_runs_before_touching_disk(self):
+        engine = self.f.engine()
+        engine.deploy()
+        game_before = tree_hash(self.f.game)
+        state_before = tree_hash(self.f.state)
+        with mock.patch(
+            "model.engines.deploy_engine.running_processes",
+            return_value=["Cyberpunk2077.exe"],
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "^Running process blocks restore: Cyberpunk2077.exe$"
+            ):
+                engine.deploy()
+        self.assertEqual(tree_hash(self.f.game), game_before)
+        self.assertEqual(tree_hash(self.f.state), state_before)
+        self.assertEqual(engine.status()["state"], "Deployed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2640,10 +2640,17 @@ class DeploymentEngine:
             },
         }
 
+    def _refuse_if_running_restore(self):
+        self._process_cache = None
+        running = self._running()
+        if running:
+            raise RuntimeError("Running process blocks restore: " + ", ".join(running))
+
     def _heal_failed_deploy(self, plan: dict, reason: str):
         self.log(f"Deploy failed: {reason}. Attempting self-heal.")
         data = self._journal_data(plan)
         try:
+            self._refuse_if_running_restore()
             restorer = RestoreEngine(
                 self.game_root, self.overwrite_dir, self.state_dir,
                 self._harvest_filter(), self.log,
@@ -2664,6 +2671,11 @@ class DeploymentEngine:
             return False
 
     def deploy(self):
+        if (
+            long_is_file(self.state_dir / "state.json")
+            and load_state(self.state_dir).get("state") in ("Deployed", "Dirty")
+        ):
+            self._refuse_if_running_restore()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             state = load_state(self.state_dir).get("state", "Clean")
@@ -2782,6 +2794,7 @@ class DeploymentEngine:
             remove_file(self.state_dir / name)
 
     def _restore_transaction(self, resolutions=None, filter_sweep=False):
+        self._refuse_if_running_restore()
         state = load_state(self.state_dir).get("state", "Clean")
         if state == "Clean":
             data = self._load_deployment_data()
@@ -2859,10 +2872,7 @@ class DeploymentEngine:
         return result
 
     def restore(self, resolutions=None):
-        self._process_cache = None
-        running = self._running()
-        if running:
-            raise RuntimeError("Running process blocks restore: " + ", ".join(running))
+        self._refuse_if_running_restore()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with InstanceLock(self.state_dir):
             return self._restore_transaction(resolutions)
