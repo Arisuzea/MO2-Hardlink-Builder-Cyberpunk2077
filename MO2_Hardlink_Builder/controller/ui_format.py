@@ -1,5 +1,6 @@
 """Pure, testable formatting for MO2 Hardlinker previews and reports."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -175,6 +176,7 @@ class ExternalRowModel:
     overwrite_path: str = ""
     incoming_path: str = ""
     blocked_reason: str = ""
+    size: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -873,6 +875,18 @@ def _restore_section(data: Dict[str, Any], name: str) -> Dict[str, Tuple[str, Di
     }
 
 
+def _restore_real_size(game_root: Any, path: str, info: Any) -> Optional[int]:
+    try:
+        return int(os.stat(str(Path(str(game_root)) / str(path))).st_size)
+    except OSError:
+        pass
+    for key in ("targetSize", "size"):
+        value = info.get(key) if isinstance(info, dict) else None
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
 def _restore_row_dict(
     key: str,
     path: str,
@@ -980,6 +994,11 @@ def build_restore_preview(
         models.append(model)
 
     def add_row(key: str, path: str, status: str, **kwargs: Any) -> None:
+        if "size" not in kwargs:
+            norm = _restore_key(key)
+            entry = entry_map.get(norm) or generated_map.get(norm) or backup_map.get(norm)
+            info = entry[1] if isinstance(entry, tuple) and len(entry) == 2 else entry
+            kwargs["size"] = _restore_real_size(game_root, path, info)
         row = _restore_row_dict(key, path, status, **kwargs)
         add(_external_row_model(row))
 
@@ -1282,6 +1301,7 @@ def _external_row_model(row: Dict[str, Any]) -> ExternalRowModel:
         overwrite_path=str(row.get("overwritePath") or row.get("overwrite_path") or ""),
         incoming_path=str(row.get("incomingPath") or row.get("incoming_path") or ""),
         blocked_reason=str(row.get("blockedReason") or row.get("blocked_reason") or ""),
+        size=row.get("size") if isinstance(row.get("size"), int) and not isinstance(row.get("size"), bool) else None,
     )
 
 

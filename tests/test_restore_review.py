@@ -22,6 +22,7 @@ MANIFEST = {
             "source": r"D:\Mods\ModA\healthy.archive",
             "method": "hardlink",
             "mod": "ModA",
+            "size": 512,
         },
         "r6/config/diverged.ini": {
             "preferredPath": "r6/config/diverged.ini",
@@ -29,22 +30,25 @@ MANIFEST = {
             "method": "copy",
             "mod": "ModA",
             "targetSha256": "old",
+            "targetSize": 2048,
         },
         "r6/gone.ini": {
             "preferredPath": "r6/gone.ini",
             "source": r"D:\Mods\ModA\gone.ini",
             "method": "hardlink",
             "mod": "ModA",
+            "targetSize": 17,
         },
     },
     "generated": {
         "archive/pc/mod/modlist.txt": {
             "preferredPath": "archive/pc/mod/modlist.txt",
             "sha256": "expected",
+            "size": 4096,
         },
     },
     "backups": {
-        "bin/x64/vanilla.dll": {"preferredPath": "bin/x64/vanilla.dll"},
+        "bin/x64/vanilla.dll": {"preferredPath": "bin/x64/vanilla.dll", "size": 256},
     },
 }
 
@@ -195,6 +199,35 @@ class RestoreReviewProjectionTests(unittest.TestCase):
         data = ReviewTableData(to_rows(model.review), mode="restore", base_counts=dict(model.restore_counts))
         self.assertTrue(data.apply_enabled)
         self.assertIn("Protected basegame deletions: 0.", data.footer_text())
+
+    def test_restore_review_shows_real_sizes_from_disk_then_manifest(self):
+        self.assertEqual(self.by_key["r6/config/diverged.ini"]["size"], 2048)
+        self.assertEqual(self.by_key["archive/pc/mod/modlist.txt"]["size"], 4096)
+        self.assertEqual(self.by_key["r6/gone.ini"]["size"], 17)
+        rows = [row for row in self.raw_rows if row.get("size") is not None]
+        self.assertTrue(rows)
+
+        self.f = Fixture()
+        self.addCleanup(self.f.cleanup)
+        engine = self.f.engine()
+        engine.deploy()
+        added = "r6/config/fresh.ini"
+        self.f.write_game(added, "1234567")
+        model = ui_format.build_restore_preview(
+            engine.restore_preview(), "Main", str(self.f.game), "Deployed",
+            manifest=engine._load_deployment_data(),
+        )
+        row = next(row for row in self.preview_rows(model) if row["key"] == normalize_key(added))
+        self.assertEqual(row["size"], 7)
+        data = ReviewTableData(to_rows(model.review), mode="restore", base_counts=dict(model.restore_counts))
+        index = next(i for i, item in enumerate(data.rows) if item["key"] == normalize_key(added))
+        self.assertEqual(data.cell(index, 3), "7 B")
+
+    def preview_rows(self, model):
+        return [
+            {field.name: getattr(row, field.name) for field in fields(row)}
+            for row in model.review.rows
+        ]
 
     def test_restore_dialog_source_keeps_empty_message_and_mode_param(self):
         source = (PLUGIN_DIR / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")

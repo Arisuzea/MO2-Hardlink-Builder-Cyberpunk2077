@@ -562,6 +562,19 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("model.data_obj.sort_value(left.row(), left.column())", dialog)
         self.assertIn("model.data_obj.sort_value(right.row(), right.column())", dialog)
 
+    def test_redeploy_and_cleanup_rows_surface_sizes(self):
+        redeploy_rows = [{
+            "key": "r6/config/redeploy.ini", "path": "r6/config/redeploy.ini",
+            "status": "runtime_modified", "size": None,
+            "staging_size": 2048, "game_size": 4096,
+        }]
+        cleanup_rows = [{
+            "key": "r6/config/junk.txt", "path": "r6/config/junk.txt",
+            "status": "unclean", "size": 3072,
+        }]
+        self.assertEqual(ReviewTableData(redeploy_rows, mode="redeploy").cell(0, 3), "2.0 KiB")
+        self.assertEqual(ReviewTableData(cleanup_rows, mode="cleanup").cell(0, 3), "3.0 KiB")
+
     def test_redeploy_apply_confirms_delete_before_accepting(self):
         source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")
         apply_block = source.split("def _apply(self):")[1].split("\n    def ")[0]
