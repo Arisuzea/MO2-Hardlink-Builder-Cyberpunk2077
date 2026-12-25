@@ -105,6 +105,15 @@ def normalize_ui_settings(values: Any = None) -> Dict[str, Any]:
 
 
 @dataclass(frozen=True)
+class DeployRowModel:
+    key: str
+    path: str
+    mod: str
+    size: Optional[int]
+    deploy_action: str
+
+
+@dataclass(frozen=True)
 class PreviewModel:
     title: str
     subtitle: str
@@ -117,6 +126,9 @@ class PreviewModel:
     review: Optional["ExternalReviewModel"] = None
     badges: Tuple["DomainBadge", ...] = ()
     restore_counts: Tuple[Tuple[str, int], ...] = ()
+    deploy_rows: Tuple[DeployRowModel, ...] = ()
+    deploy_counts: Tuple[Tuple[str, int], ...] = ()
+    offer_cleanup: bool = False
 
 
 @dataclass(frozen=True)
@@ -731,10 +743,57 @@ def build_deploy_preview(
         else "Review the deployment plan before writing hardlinks into the game root."
     )
     confirm_label = "Proceed to Deploy" if dry_run else "Deploy"
+    unclean = any(item.startswith("Unclean baseline:") for item in blockers)
     if blockers or state in ("Interrupted", "Restoring"):
         can_confirm = False
     else:
         can_confirm = True
+
+    deploy_rows: List[DeployRowModel] = []
+    for key in sorted(entries):
+        info = _safe_dict(entries[key])
+        method = str(info.get("method") or "hardlink").lower()
+        deploy_rows.append(DeployRowModel(
+            key=str(key),
+            path=_entry_path(key, info),
+            mod=str(info.get("mod") or info.get("owner") or "Mods"),
+            size=info.get("size") if isinstance(info.get("size"), int) else None,
+            deploy_action="Copy" if method == "copy" else "Hardlink",
+        ))
+    for key in sorted(backups):
+        info = _safe_dict(backups[key])
+        deploy_rows.append(DeployRowModel(
+            key=str(key),
+            path=_entry_path(key, info),
+            mod=str(info.get("mod") or info.get("owner") or "Vanilla"),
+            size=info.get("size") if isinstance(info.get("size"), int) else None,
+            deploy_action="Back up",
+        ))
+    for key in sorted(generated):
+        info = _safe_dict(generated[key])
+        origin = str(info.get("origin") or "").lower()
+        if origin in ("", "generated"):
+            action = "Generate"
+            mod = str(info.get("originMod") or info.get("mod") or "Generated")
+        else:
+            action = "Copy"
+            mod = str(info.get("originMod") or info.get("mod")
+                      or ("Overwrite" if origin == "overwrite" else "Generated"))
+        deploy_rows.append(DeployRowModel(
+            key=str(key),
+            path=_entry_path(key, info),
+            mod=mod,
+            size=info.get("size") if isinstance(info.get("size"), int) else None,
+            deploy_action=action,
+        ))
+    deploy_counts = (
+        ("files", len(entries)),
+        ("hardlinks", hardlinks),
+        ("copies", copies_planned),
+        ("backups", backups_count),
+        ("generated", generated_count),
+        ("blocked", len(blockers)),
+    )
     return PreviewModel(
         title=title,
         subtitle=subtitle,
@@ -744,6 +803,9 @@ def build_deploy_preview(
         confirm_label=confirm_label,
         can_confirm=can_confirm,
         mode="dry_run" if dry_run else "deploy",
+        deploy_rows=tuple(deploy_rows),
+        deploy_counts=deploy_counts,
+        offer_cleanup=bool(unclean and not dry_run),
     )
 
 

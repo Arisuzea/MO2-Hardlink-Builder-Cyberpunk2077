@@ -47,7 +47,7 @@ def _is_logs_ephemeral(row, status) -> bool:
 
 
 def choices_for(row, mode="redeploy") -> tuple:
-    if is_blocked(row):
+    if mode == "deploy" or is_blocked(row):
         return ()
     status = row.get("status")
     if mode == "cleanup":
@@ -82,7 +82,7 @@ def choices_for(row, mode="redeploy") -> tuple:
 
 
 def default_action(row, mode="redeploy"):
-    if is_blocked(row):
+    if mode == "deploy" or is_blocked(row):
         return None
     status = row.get("status")
     if mode == "cleanup":

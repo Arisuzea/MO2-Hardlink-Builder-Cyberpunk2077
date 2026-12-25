@@ -159,7 +159,7 @@ class ReviewTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else self.data_obj.row_count()
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(COLUMNS)
+        return 0 if parent.isValid() else self.data_obj.column_count()
 
     def headerData(self, section, orientation, role=DISPLAY_ROLE):
         if role == DISPLAY_ROLE and orientation == HORIZONTAL:
@@ -174,7 +174,7 @@ class ReviewTableModel(QAbstractTableModel):
         if role == DISPLAY_ROLE:
             return self.data_obj.cell(row, column)
         if role == EDIT_ROLE:
-            if column != ACTION_COLUMN:
+            if self.data_obj.mode == "deploy" or column != self.data_obj.action_column:
                 return None
             r = self.data_obj.row_for_index(row)
             return self.data_obj.action(r) if r is not None else None
@@ -183,7 +183,7 @@ class ReviewTableModel(QAbstractTableModel):
         if role == USER_ROLE:
             r = self.data_obj.row_for_index(row)
             return str(r.get("key")) if r is not None else None
-        if role == DECORATION_ROLE and column == 2:
+        if role == DECORATION_ROLE and column == 2 and self.data_obj.mode != "deploy":
             r = self.data_obj.row_for_index(row) or {}
             parent = self.parent()
             if parent is not None and hasattr(parent, "style"):
@@ -205,12 +205,14 @@ class ReviewTableModel(QAbstractTableModel):
 
     def flags(self, index):
         base = super().flags(index)
-        if index.isValid() and is_editable_column(index.column()):
+        if (index.isValid() and self.data_obj.mode != "deploy"
+                and index.column() == self.data_obj.action_column):
             return base | _ITEM_IS_EDITABLE
         return base
 
     def setData(self, index, value, role=EDIT_ROLE):
-        if not index.isValid() or index.column() != ACTION_COLUMN:
+        if (not index.isValid() or self.data_obj.mode == "deploy"
+                or index.column() != self.data_obj.action_column):
             return False
         if role not in (EDIT_ROLE, DISPLAY_ROLE):
             return False
@@ -222,7 +224,10 @@ class ReviewTableModel(QAbstractTableModel):
     def refresh(self):
         rows = self.data_obj.row_count()
         if rows:
-            self.dataChanged.emit(self.index(0, 0), self.index(rows - 1, len(COLUMNS) - 1))
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(rows - 1, self.data_obj.column_count() - 1),
+            )
 
 
 class ReviewFilterProxy(QSortFilterProxyModel):
@@ -323,13 +328,14 @@ class ReviewDialog(QDialog):
         super().__init__(parent)
         self.model = model
         self.mode = str(mode or getattr(model, "mode", None) or "redeploy")
-        self.read_only = self.mode == "restore"
+        self.read_only = self.mode in ("restore", "deploy")
         self.choice = None
         self._profile_key = str(profile_key or "")
         self._chip_guard = False
         self._ui_settings = load_ui_settings()
         raw_rows = list(rows) if rows is not None else self._rows_from_model(model)
-        base_counts = dict(getattr(model, "restore_counts", ()) or ())
+        counts_name = "deploy_counts" if self.mode == "deploy" else "restore_counts"
+        base_counts = dict(getattr(model, counts_name, ()) or ())
         self.data = ReviewTableData(raw_rows, mode=self.mode, base_counts=base_counts)
         self.review_state = self.data.state
 
@@ -356,6 +362,11 @@ class ReviewDialog(QDialog):
         self.warnings_label.setWordWrap(True)
         self.warnings_label.setVisible(bool(warnings))
         layout.addWidget(self.warnings_label)
+
+        self.cleanup_button = QPushButton("Clean up...", self)
+        self.cleanup_button.clicked.connect(self._request_cleanup)
+        self.cleanup_button.setVisible(bool(getattr(model, "offer_cleanup", False)))
+        layout.addWidget(self.cleanup_button)
 
         self.filter_bar = QWidget(self)
         filters = QHBoxLayout(self.filter_bar)
@@ -407,7 +418,8 @@ class ReviewDialog(QDialog):
         if len(COLUMNS):
             header.setSectionResizeMode(0, _HEADER_STRETCH)
         for column, width_value in ((1, 165), (2, 140), (3, 90), (4, 180)):
-            header.resizeSection(column, width_value)
+            if column < self.data.column_count():
+                header.resizeSection(column, width_value)
         if not self.read_only:
             self.table.setItemDelegateForColumn(
                 ACTION_COLUMN,
@@ -490,7 +502,6 @@ class ReviewDialog(QDialog):
                     self.restoreGeometry(saved_geometry)
         except Exception:
             pass
-        self.table.setColumnHidden(ACTION_COLUMN, self.read_only)
         if self._ui_settings["reviewMaximized"]:
             self.setWindowState(self.windowState() | WINDOW_MAXIMIZED)
 
@@ -528,6 +539,7 @@ class ReviewDialog(QDialog):
             message = {
                 "restore": "No exceptions or conflicts found. Ready to restore game root to Clean.",
                 "cleanup": "No unclean or kept files found. Nothing to clean.",
+                "deploy": "No files to deploy. Nothing will be written to the game root.",
             }.get(self.mode, "No external changes found.")
         elif visible == 0:
             message = "No rows match the current filter."
@@ -644,6 +656,12 @@ class ReviewDialog(QDialog):
         if hasattr(self, "bulk_layout"):
             self._layout_bulk_buttons(self.width() - 64)
 
+    def _request_cleanup(self):
+        if not bool(getattr(self.model, "offer_cleanup", False)):
+            return
+        self.choice = "cleanup"
+        self.accept()
+
     def _refresh_footer(self, *_args):
         self.footer_label.setText(self.data.footer_text())
         can_confirm = bool(getattr(self.model, "can_confirm", True))
@@ -683,10 +701,12 @@ class ReviewDialog(QDialog):
     @staticmethod
     def _rows_from_model(model):
         review = getattr(model, "review", None)
-        if review is None:
-            return []
+        if review is not None:
+            rows = review.rows
+        else:
+            rows = getattr(model, "deploy_rows", ()) or ()
         raw_rows = []
-        for row in review.rows:
+        for row in rows:
             if hasattr(row, "__dataclass_fields__"):
                 item = {field.name: getattr(row, field.name) for field in fields(row)}
             elif isinstance(row, dict):

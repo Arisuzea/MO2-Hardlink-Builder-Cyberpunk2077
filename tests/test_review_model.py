@@ -197,7 +197,8 @@ class ReviewTableModelTests(unittest.TestCase):
         editable = [column for column in range(len(COLUMNS)) if is_editable_column(column)]
         self.assertEqual(editable, [ACTION_COLUMN])
         source = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
-        self.assertIn("if index.isValid() and is_editable_column(index.column())", source)
+        self.assertIn('self.data_obj.mode != "deploy"', source)
+        self.assertIn("index.column() == self.data_obj.action_column", source)
 
     def test_bulk_scope_defaults_to_selected_rows(self):
         from controller.review_model import DEFAULT_BULK_SCOPE
@@ -309,7 +310,7 @@ class ReviewTableModelTests(unittest.TestCase):
         qt_source = (PLUGIN / "qt_compat.py").read_text(encoding="utf-8")
         for token in ("NO_EDIT_TRIGGERS", "NO_SELECTION"):
             self.assertIn(token, qt_source)
-        self.assertIn('self.read_only = self.mode == "restore"', block)
+        self.assertIn('self.read_only = self.mode in ("restore", "deploy")', block)
         self.assertIn("self.filter_bar.setVisible(not self.read_only)", block)
         self.assertIn("self.bulk_widget.setVisible(not self.read_only)", block)
         self.assertIn("bulk_specs = ()", block)
@@ -318,7 +319,8 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertIn("self.table.setEditTriggers(NO_EDIT_TRIGGERS)", block)
         self.assertIn("self.table.setSortingEnabled(not self.read_only)", block)
         self.assertIn("header.setSectionsClickable(False)", block)
-        self.assertIn("self.table.setColumnHidden(ACTION_COLUMN, self.read_only)", block)
+        self.assertNotIn("setColumnHidden", block)
+        self.assertIn("self.read_only = self.mode in (\"restore\", \"deploy\")", block)
         self.assertIn(
             "if self.read_only or not index.isValid() or index.column() != ACTION_COLUMN:",
             block,

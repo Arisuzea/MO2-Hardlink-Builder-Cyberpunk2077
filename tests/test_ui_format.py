@@ -98,6 +98,63 @@ class UiFormatTests(unittest.TestCase):
         blocked = ui_format.build_deploy_preview(blocked_plan, "Main", r"D:\Game", "Clean")
         self.assertFalse(blocked.can_confirm)
         self.assertIn("Blocked: Running process blocks deployment: Cyberpunk2077.exe", blocked.warnings)
+        self.assertFalse(blocked.offer_cleanup)
+
+    def test_deploy_preview_uses_shared_four_column_table_and_footer_counts(self):
+        from dataclasses import fields
+        from controller.review_model import ReviewTableData
+
+        plan = dict(self.plan)
+        plan["entries"] = {
+            key: {**info, "mod": "ModA"} for key, info in self.plan["entries"].items()
+        }
+        model = ui_format.build_deploy_preview(plan, "Main", r"D:\Game", "Clean")
+        self.assertEqual([row.path for row in model.deploy_rows],
+                         ["archive/pc/mod/a.archive", "r6/a.bin",
+                          "bin/x64/vanilla.dll", "archive/pc/mod/modlist.txt"])
+        by_path = {row.path: row for row in model.deploy_rows}
+        self.assertEqual(by_path["r6/a.bin"].mod, "ModA")
+        self.assertEqual(by_path["r6/a.bin"].deploy_action, "Hardlink")
+        self.assertEqual(by_path["r6/a.bin"].size, 10)
+        self.assertEqual(by_path["bin/x64/vanilla.dll"].deploy_action, "Back up")
+        self.assertEqual(by_path["archive/pc/mod/modlist.txt"].deploy_action, "Generate")
+        self.assertEqual(dict(model.deploy_counts)["files"], 2)
+        self.assertEqual(dict(model.deploy_counts)["hardlinks"], 2)
+        self.assertEqual(dict(model.deploy_counts)["backups"], 1)
+        self.assertEqual(dict(model.deploy_counts)["generated"], 1)
+
+        raw = [{f.name: getattr(row, f.name) for f in fields(row)} for row in model.deploy_rows]
+        data = ReviewTableData(raw, mode="deploy", base_counts=dict(model.deploy_counts))
+        self.assertEqual(data.column_count(), 4)
+        self.assertEqual([data.header(i) for i in range(4)],
+                         ["File", "Mod", "Action", "Size"])
+        self.assertEqual(data.cell(1, 2), "Hardlink")
+        self.assertEqual(data.cell(1, 3), "10 B")
+        self.assertEqual(data.footer_text(),
+                         "Plan: 2 files, 2 hardlinks, 1 copies, 1 backup, 1 generated, 0 blocked.")
+        self.assertEqual(data.action_choices(1), ())
+        self.assertEqual(data.apply_bulk([0, 1, 2, 3], "delete"), 0)
+
+    def test_deploy_preview_unclean_disables_deploy_and_offers_clean_up(self):
+        plan = dict(self.plan)
+        plan["blockers"] = [
+            "Unclean baseline: 2 file(s) are not part of the vanilla game. "
+            "Open Clean-up Baseline before deploying."
+        ]
+        model = ui_format.build_deploy_preview(plan, "Main", r"D:\Game", "Clean")
+        self.assertFalse(model.can_confirm)
+        self.assertTrue(model.offer_cleanup)
+        dry = ui_format.build_dry_run_preview(plan, "Main", r"D:\Game", "Clean")
+        self.assertFalse(dry.offer_cleanup)
+        dialogs = (PLUGIN_DIR / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        integration = (PLUGIN_DIR / "ui_integration.py").read_text(encoding="utf-8")
+        self.assertIn('QPushButton("Clean up...", self)', dialogs)
+        self.assertIn('self.choice = "cleanup"', dialogs)
+        self.assertIn("ReviewDialog(", integration)
+        self.assertIn('mode="deploy"', integration)
+        self.assertIn("dialog = ReviewDialog(", integration)
+        self.assertIn('if dialog.choice == "cleanup":', integration)
+        self.assertIn("self.open_cleanup_baseline()", integration)
 
     def test_restore_preview_counts_and_empty_state(self):
         data = {

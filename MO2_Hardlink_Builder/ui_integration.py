@@ -823,12 +823,18 @@ class HardlinkController:
                 model = build_dry_run_preview(
                     plan, context.profile_name, context.game_root, context.state
                 )
+                dialog = PreviewDialog(model, self.main_window)
             else:
                 model = build_deploy_preview(
                     plan, context.profile_name, context.game_root, context.state
                 )
-            dialog = PreviewDialog(model, self.main_window)
+                dialog = ReviewDialog(
+                    model, self.main_window, profile_key=context.profile_name, mode="deploy"
+                )
             dialog.exec()
+            if dialog.choice == "cleanup":
+                self.open_cleanup_baseline()
+                return
             if dialog.choice == "confirm" and model.can_confirm:
                 self._start_deploy(plan)
 

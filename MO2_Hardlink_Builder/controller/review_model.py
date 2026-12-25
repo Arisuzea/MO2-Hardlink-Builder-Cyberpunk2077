@@ -13,6 +13,7 @@ from .review_state import (
 )
 
 COLUMNS = ("File", "Mod", "Status", "Size", "Action")
+DEPLOY_COLUMNS = ("File", "Mod", "Action", "Size")
 ACTION_COLUMN = 4
 STATE_CHIPS = ("To fix", "New", "Conflicts", "Kept", "Blocked")
 DEFAULT_BULK_SCOPE = "selected"
@@ -91,6 +92,8 @@ class ReviewTableData:
         from .external_rules import apply_rules
 
         self.mode = mode
+        self.columns = DEPLOY_COLUMNS if self.mode == "deploy" else COLUMNS
+        self.action_column = 2 if self.mode == "deploy" else ACTION_COLUMN
         self.base_counts = dict(base_counts or {})
         if rules:
             raw = apply_rules(list(rows or []), list(rules))
@@ -133,11 +136,11 @@ class ReviewTableData:
         return len(self.rows)
 
     def column_count(self):
-        return len(self.COLUMNS)
+        return len(self.columns)
 
     def header(self, column):
-        if 0 <= column < len(self.COLUMNS):
-            return self.COLUMNS[column]
+        if 0 <= column < len(self.columns):
+            return self.columns[column]
         return ""
 
     def row_by_key(self, key):
@@ -172,6 +175,8 @@ class ReviewTableData:
         return ACTION_LABELS.get(action, str(action))
 
     def action_label(self, row):
+        if self.mode == "deploy":
+            return str(row.get("deploy_action") or row.get("deployAction") or "")
         action = self.action(row)
         if action is None:
             if is_blocked(row):
@@ -182,6 +187,8 @@ class ReviewTableData:
         return self.option_label(row, action)
 
     def consequence(self, row):
+        if self.mode == "deploy":
+            return self.action_label(row) or "Planned"
         if self.mode == "cleanup":
             status = row.get("status")
             action = effective_action(row, self.action(row))
@@ -344,6 +351,16 @@ class ReviewTableData:
         row = self.row_for_index(row_index)
         if row is None:
             return ""
+        if self.mode == "deploy":
+            if column == 0:
+                return str(row.get("path") or row.get("key") or "")
+            if column == 1:
+                return str(row.get("mod") or row.get("owner") or "")
+            if column == 2:
+                return self.action_label(row)
+            if column == 3:
+                return self._size_label(row)
+            return ""
         if column == 0:
             return str(row.get("path") or row.get("key") or "")
         if column == 1:
@@ -363,6 +380,9 @@ class ReviewTableData:
         if row is None:
             return ""
         path = str(row.get("path") or row.get("key") or "File")
+        if self.mode == "deploy":
+            action = self.action_label(row) or "Planned"
+            return f"{path}: {action}."
         status = _plain_status(row)
         if not choices_for(row, self.mode):
             if row.get("blockedReason"):
@@ -481,6 +501,18 @@ class ReviewTableData:
         return counts
 
     def footer_text(self, indices=None):
+        if self.mode == "deploy":
+            files = int(self.base_counts.get("files", 0))
+            links = int(self.base_counts.get("hardlinks", 0))
+            copies = int(self.base_counts.get("copies", 0))
+            backups = int(self.base_counts.get("backups", 0))
+            generated = int(self.base_counts.get("generated", 0))
+            blocked = int(self.base_counts.get("blocked", 0))
+            backup_word = "backup" if backups == 1 else "backups"
+            return (
+                f"Plan: {files} files, {links} hardlinks, {copies} copies, "
+                f"{backups} {backup_word}, {generated} generated, {blocked} blocked."
+            )
         counts = self.summary_counts(indices)
         if self.mode == "cleanup":
             return (
