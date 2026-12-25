@@ -404,6 +404,23 @@ class ReviewTableData:
                 return format_bytes(value)
         return ""
 
+    def sort_value(self, row_index, column):
+        if column == 3:
+            row = self.row_for_index(row_index)
+            return self._size_value(row) if row is not None else -1
+        return self.cell(row_index, column).casefold()
+
+    @staticmethod
+    def _size_value(row):
+        for key in ("size", "staging_size", "game_size", "stagingSize", "gameSize"):
+            value = row.get(key)
+            if value is not None:
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    return -1
+        return -1
+
     def cell(self, row_index, column):
         row = self.row_for_index(row_index)
         if row is None:
@@ -505,7 +522,7 @@ class ReviewTableData:
             if self.row_matches(index, states, search)
         ]
         if sort_column is not None:
-            indices.sort(key=lambda idx: (self.cell(idx, sort_column).casefold(), idx),
+            indices.sort(key=lambda idx: (self.sort_value(idx, sort_column), idx),
                          reverse=bool(descending))
         return indices
 

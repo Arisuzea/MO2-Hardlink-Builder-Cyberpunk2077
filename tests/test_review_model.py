@@ -409,8 +409,9 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertNotIn('elif self.mode == "restore":', block)
         self.assertIn("self.table.setSelectionMode(NO_SELECTION)", block)
         self.assertIn("self.table.setEditTriggers(NO_EDIT_TRIGGERS)", block)
-        self.assertIn("self.table.setSortingEnabled(not self.read_only)", block)
-        self.assertIn("header.setSectionsClickable(False)", block)
+        self.assertIn("self.table.setSortingEnabled(True)", block)
+        self.assertIn("header.setSectionsClickable(True)", block)
+        self.assertNotIn("header.setSectionsClickable(False)", block)
         self.assertNotIn("setColumnHidden", block)
         self.assertIn("self.read_only = self.mode in (\"restore\", \"deploy\")", block)
         self.assertIn(
@@ -528,6 +529,38 @@ class ReviewTableModelTests(unittest.TestCase):
         per_row.set_action_by_key("r6/new.ini", "delete")
         per_row.set_action_by_key("archive/pc/content/base.archive", "delete")
         self.assertEqual(bulk.delete_confirmation_text(), per_row.delete_confirmation_text())
+
+    def test_sorting_sorts_size_by_bytes_in_every_mode_and_stays_fast(self):
+        import time
+
+        sizes = (131072000, 9830, 1048576)
+        for mode in ("deploy", "restore", "redeploy", "cleanup"):
+            rows = [
+                {"key": f"r6/config/f{index}.ini", "path": f"r6/config/f{index}.ini",
+                 "status": "new_unmanaged", "size": size}
+                for index, size in enumerate(sizes)
+            ]
+            data = ReviewTableData(rows, mode=mode)
+            ordered = data.filtered_indices(sort_column=3)
+            self.assertEqual([data.cell(index, 3) for index in ordered],
+                             ["9.6 KiB", "1.0 MiB", "125.0 MiB"], mode)
+            self.assertEqual(data.filtered_indices(sort_column=3, descending=True),
+                             list(reversed(ordered)), mode)
+            self.assertEqual(data.sort_value(0, 3), 131072000, mode)
+        rows = [
+            {"key": f"r6/config/many{index}.ini", "path": f"r6/config/many{index}.ini",
+             "status": "runtime_modified", "size": (index * 7919) % 1048576}
+            for index in range(13000)
+        ]
+        data = ReviewTableData(rows, mode="restore")
+        started = time.perf_counter()
+        ordered = data.filtered_indices(sort_column=3)
+        elapsed = time.perf_counter() - started
+        self.assertEqual(len(ordered), 13000)
+        self.assertLess(elapsed, 3.0)
+        dialog = (PLUGIN / "controller" / "ui_dialogs.py").read_text(encoding="utf-8")
+        self.assertIn("model.data_obj.sort_value(left.row(), left.column())", dialog)
+        self.assertIn("model.data_obj.sort_value(right.row(), right.column())", dialog)
 
     def test_redeploy_apply_confirms_delete_before_accepting(self):
         source = (PLUGIN / "controller/ui_dialogs.py").read_text(encoding="utf-8")

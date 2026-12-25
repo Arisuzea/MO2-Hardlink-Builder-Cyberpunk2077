@@ -256,8 +256,10 @@ class ReviewFilterProxy(QSortFilterProxyModel):
     def lessThan(self, left, right):
         model = self.sourceModel()
         if isinstance(model, ReviewTableModel):
-            lv = model.data_obj.cell(left.row(), left.column()).casefold()
-            rv = model.data_obj.cell(right.row(), right.column()).casefold()
+            lv = model.data_obj.sort_value(left.row(), left.column())
+            rv = model.data_obj.sort_value(right.row(), right.column())
+            if lv == rv:
+                return left.row() < right.row()
             return lv < rv
         return super().lessThan(left, right)
 
@@ -415,13 +417,12 @@ class ReviewDialog(QDialog):
             self.table.setEditTriggers(EDIT_TRIGGERS_SINGLE_CLICK)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        self.table.setSortingEnabled(not self.read_only)
+        self.table.setSortingEnabled(True)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
-        if self.read_only:
-            header.setSectionsClickable(False)
+        header.setSectionsClickable(True)
         header.setSectionResizeMode(_HEADER_INTERACTIVE)
         if len(COLUMNS):
             header.setSectionResizeMode(0, _HEADER_STRETCH)
