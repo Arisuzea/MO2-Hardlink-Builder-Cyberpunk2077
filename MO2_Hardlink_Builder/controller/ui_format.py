@@ -426,10 +426,11 @@ def row_tooltip(row: Any, mode: str = "redeploy") -> str:
         elif status == "new_unmanaged":
             next_text = f"{label}: new unmanaged file; Move to Overwrite captures it once without relinking."
         elif ephemeral or status == "ephemeral":
-            next_text = f"{label}: log or ephemeral file; Ignore leaves it on disk, Clean deletes after confirmation."
+            next_text = (f"{label}: log or ephemeral file; Move to Overwrite captures it once, "
+                         "Ignore leaves it on disk, Clean deletes after confirmation.")
         elif status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
-            next_text = (f"{label}: target diverged or source missing; Leave on disk skips it, "
-                         "Move to Overwrite captures the game file once without relinking.")
+            next_text = (f"{label}: target diverged or source missing; Move to Overwrite captures "
+                         "the game file once, Leave on disk skips it.")
         else:
             next_text = f"{label}: Restore will apply the selected action."
     elif status == "new_unmanaged":
@@ -501,8 +502,9 @@ def _badge_for_domain(domain: str, rows: Sequence[Any]) -> DomainBadge:
         )
     elif domain == LOGS_EPHEMERAL:
         count = sum(1 for row in domain_rows if str(_row_value(row, "status", "")) in ("ephemeral", "ignored") or _row_value(row, "ephemeral", False))
-        text = f"Logs: {format_int(count)} ignored"
-        tooltip = "Collapsed and excluded from default capture. Clean is destructive and only allowed for non-baseline files."
+        text = f"Logs: {format_int(count)} to overwrite"
+        tooltip = ("Move to Overwrite captures logs to overwrite/ when Restore cleans the game root. "
+                   "Clean is destructive and only allowed for non-baseline files.")
     else:
         count = sum(
             1 for row in domain_rows
@@ -1104,8 +1106,7 @@ def build_restore_preview(
         ("Vanilla backups to restore", format_int(planned_restore)),
         ("Generated files to remove", format_int(generated_remove)),
         ("New runtime files", "Move to overwrite/ once (relink_after_capture off)"),
-        ("Skipped and filtered", f"{format_int(ignored_noise)} ephemeral noise item(s) hidden by filter chip"),
-        ("Identity check", "Blocked rows are read-only; diverged targets default to Leave on disk"),
+        ("Identity check", "Blocked rows are read-only; Move to Overwrite is the changed-file default"),
         ("Protected basegame deletions", format_int(protected)),
     )
     warnings: List[str] = []

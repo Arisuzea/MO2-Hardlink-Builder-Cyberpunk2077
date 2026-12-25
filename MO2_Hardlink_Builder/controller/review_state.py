@@ -62,13 +62,10 @@ def choices_for(row, mode="redeploy") -> tuple:
         if status == "overwrite_conflict":
             return ("keep_both",)
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
-            return ("move_overwrite", "ignore") if row.get("generated") else ("ignore", "move_overwrite")
+            return ("move_overwrite", "ignore")
         if status in ("new_unmanaged", "ephemeral"):
-            if (_is_logs_ephemeral(row, status) or row.get("baseline")
-                    or row.get("protected") or row.get("readOnly")):
-                if row.get("baseline") or row.get("protected") or row.get("readOnly"):
-                    return ("ignore",)
-                return ("ignore", "delete")
+            if row.get("baseline") or row.get("protected") or row.get("readOnly"):
+                return ("ignore",)
             return ("move_overwrite", "ignore", "delete")
         return ()
     if status == "deleted_runtime":
@@ -100,9 +97,9 @@ def default_action(row, mode="redeploy"):
         if status == "overwrite_conflict":
             return "keep_both"
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
-            return "move_overwrite" if row.get("generated") else "ignore"
+            return "move_overwrite"
         if status in ("new_unmanaged", "ephemeral"):
-            if _is_logs_ephemeral(row, status) or row.get("baseline") or row.get("protected"):
+            if row.get("baseline") or row.get("protected") or row.get("readOnly"):
                 return "ignore"
             return "move_overwrite"
         return None

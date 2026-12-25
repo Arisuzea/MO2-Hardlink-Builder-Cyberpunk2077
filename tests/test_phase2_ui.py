@@ -138,7 +138,8 @@ class Phase2UiTests(unittest.TestCase):
         badges = {badge.domain: badge for badge in ui_format.build_domain_badges(rows)}
         self.assertEqual(badges[PROTECTED_BASEGAME].text, "Basegame: 1 blocked")
         self.assertEqual(badges[LOAD_ORDER_REGISTRY].text, "Registry: 1 drift")
-        self.assertEqual(badges[LOGS_EPHEMERAL].text, "Logs: 1 ignored")
+        self.assertEqual(badges[LOGS_EPHEMERAL].text, "Logs: 1 to overwrite")
+        self.assertIn("Move to Overwrite", badges[LOGS_EPHEMERAL].tooltip)
         self.assertEqual(badges[USER_CONFIGS].text, "Configs: 1 drift")
         self.assertEqual(badges[FRAMEWORKS_PLUGINS].text, "Frameworks: 1 drift")
         self.assertTrue(badges[PROTECTED_BASEGAME].blocked)

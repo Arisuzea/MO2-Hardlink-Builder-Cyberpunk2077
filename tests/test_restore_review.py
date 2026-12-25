@@ -113,15 +113,15 @@ class RestoreReviewProjectionTests(unittest.TestCase):
     def test_restore_defaults_and_footer(self):
         data = ReviewTableData(self.raw_rows, mode="restore", base_counts=dict(self.model.restore_counts))
         self.assertEqual(data.action_label(data.row_by_key("r6/config/new.ini")), "Move to Overwrite")
-        self.assertEqual(data.action_label(data.row_by_key("r6/config/diverged.ini")), "Leave on disk")
+        self.assertEqual(data.action_label(data.row_by_key("r6/config/diverged.ini")), "Move to Overwrite")
         self.assertEqual(data.action_label(data.row_by_key("archive/pc/mod/modlist.txt")), "Move to Overwrite")
         self.assertEqual(data.action_label(data.row_by_key("r6/config/conflict.ini")), "Keep Both (save incoming to reports)")
-        self.assertEqual(data.action_label(data.row_by_key("r6/logs/runtime.log")), "Ignore")
+        self.assertEqual(data.action_label(data.row_by_key("r6/logs/runtime.log")), "Move to Overwrite")
         self.assertEqual(data.action_label(data.row_by_key("r6/cache/tweakdb.bin")), "Blocked")
         self.assertEqual(data.action_label(data.row_by_key("r6/gone.ini")), "Info")
         self.assertEqual(
             data.footer_text(),
-            "Plan: 1 remove, 1 restore backups, 2 move to overwrite, 1 conflicts, 2 ignored, 2 blocked. "
+            "Plan: 1 remove, 1 restore backups, 4 move to overwrite, 1 conflicts, 0 ignored, 2 blocked. "
             "Protected basegame deletions: 0.",
         )
         self.assertIn("Protected basegame deletions: 0.", data.footer_text())
@@ -133,9 +133,15 @@ class RestoreReviewProjectionTests(unittest.TestCase):
         self.assertEqual(choices_for(data.row_by_key("r6/config/conflict.ini"), "restore"), ("keep_both",))
         self.assertEqual(choices_for(data.row_by_key("r6/cache/tweakdb.bin"), "restore"), ())
         self.assertEqual(choices_for(data.row_by_key("r6/gone.ini"), "restore"), ())
-        self.assertEqual(choices_for(data.row_by_key("r6/config/diverged.ini"), "restore"), ("ignore", "move_overwrite"))
+        self.assertEqual(choices_for(data.row_by_key("r6/config/diverged.ini"), "restore"), ("move_overwrite", "ignore"))
+        for status in ("refchange", "both_changed", "srcdeleted"):
+            row = {"key": f"r6/config/{status}.ini", "path": f"r6/config/{status}.ini", "status": status}
+            self.assertEqual(default_action(row, "restore"), "move_overwrite", status)
 
+        self.assertIn("Move to Overwrite", self.by_key["r6/logs/runtime.log"]["tooltip"])
         log_row = data.row_by_key("r6/logs/runtime.log")
+        self.assertEqual(data.consequence(log_row), "Capture to overwrite")
+        self.assertIn("overwrite/", data.consequence_detail(log_row))
         self.assertTrue(data.state.click(log_row["key"], "delete"))
         self.assertEqual(data.action_label(log_row), "Clean")
         self.assertEqual(data.row_by_key("r6/logs/runtime.log")["domain"], ui_format.LOGS_EPHEMERAL)

@@ -106,9 +106,12 @@ class UiFormatTests(unittest.TestCase):
             "generated": {"archive/pc/mod/modlist.txt": {"preferredPath": "archive/pc/mod/modlist.txt"}},
         }
         model = ui_format.build_restore_preview(
-            data, "Main", r"D:\Game", "Deployed", r"D:\plugins\harvest_filters.txt"
+            data, "Main", r"D:\Game", "Deployed"
         )
         rows = dict(model.rows)
+        self.assertNotIn("Skipped and filtered", rows)
+        self.assertIn("Move to Overwrite", rows["Identity check"])
+        self.assertNotIn("Harvest filter file", model.details)
         self.assertEqual(rows["Deployed files to remove"], "1")
         self.assertEqual(rows["Vanilla backups to restore"], "1")
         self.assertEqual(rows["Generated files to remove"], "1")

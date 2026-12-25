@@ -216,7 +216,8 @@ class ReviewTableData:
             }.get(action, "Review action")
         if (status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL
                 or row.get("ephemeral")):
-            return {"ignore": "Ignore", "delete": "Clean"}.get(action, "Review action")
+            return {"move_overwrite": "Capture to overwrite",
+                    "ignore": "Ignore", "delete": "Clean"}.get(action, "Review action")
         if status in ("runtime_modified", "refchange", "both_changed", "srcdeleted"):
             return {
                 "ignore": "Leave on disk",
@@ -238,6 +239,8 @@ class ReviewTableData:
             if action == "delete":
                 return "Delete after confirmation; basegame files are refused"
         if status == "ephemeral" or row.get("domain") == LOGS_EPHEMERAL or row.get("ephemeral"):
+            if action == "move_overwrite":
+                return "Move the log or ephemeral file to overwrite/ once; Restore does not relink"
             if action == "delete":
                 return "Clean logs after confirmation; basegame files are refused"
             return "Leave the log or ephemeral file in place in the game root"

@@ -91,6 +91,31 @@ class ReviewTableModelTests(unittest.TestCase):
         self.assertFalse(blocked.apply_enabled)
         self.assertEqual(blocked.cell(0, 2), "Blocked")
 
+    def test_restore_defaults_cover_all_changed_statuses_and_copy(self):
+        from controller.review_state import choices_for, default_action
+
+        rows = [
+            {"key": f"r6/config/{status}.ini", "path": f"r6/config/{status}.ini",
+             "status": status, "method": "copy"}
+            for status in ("runtime_modified", "refchange", "both_changed", "srcdeleted")
+        ]
+        rows.append({"key": "r6/logs/run.log", "path": "r6/logs/run.log",
+                     "status": "ephemeral", "ephemeral": True})
+        data = ReviewTableData(rows, mode="restore")
+        for index in range(4):
+            row = data.rows[index]
+            self.assertEqual(choices_for(row, "restore"), ("move_overwrite", "ignore"))
+            self.assertEqual(default_action(row, "restore"), "move_overwrite")
+            self.assertEqual(data.action_label(row), "Move to Overwrite")
+            self.assertEqual(data.consequence(row), "Capture to overwrite")
+            self.assertIn("overwrite/", data.consequence_detail(row))
+        log = data.rows[-1]
+        self.assertEqual(choices_for(log, "restore"), ("move_overwrite", "ignore", "delete"))
+        self.assertEqual(default_action(log, "restore"), "move_overwrite")
+        self.assertEqual(data.consequence(log), "Capture to overwrite")
+        self.assertIn("overwrite/", data.consequence_detail(log))
+        self.assertIn("capture to overwrite", data.tooltip(len(rows) - 1).lower())
+
     def test_tooltip_is_one_plain_sentence_and_no_consequence_column(self):
         data = ReviewTableData([
             {"key": "r6/config/a.ini", "path": "r6/config/a.ini", "status": "runtime_modified",
