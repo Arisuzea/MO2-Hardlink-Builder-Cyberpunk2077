@@ -239,7 +239,7 @@ class UiFormatTests(unittest.TestCase):
         self.assertEqual(dirty.status_text, "Cyberpunk 2077: Unmanaged files on game root")
         self.assertEqual(
             dirty.primary_tooltip,
-            "They are unresolved files that do not belong to the clean baseline or the created hardlinks. "
+            "There are unresolved files that do not belong to the clean baseline or the created hardlinks. "
             "Reviewing and resolving them is necessary before restoring to a clean state.",
         )
         interrupted = ui_format.build_toolbar_state("Interrupted", "Main", r"D:\Game", 0)

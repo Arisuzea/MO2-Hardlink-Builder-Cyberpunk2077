@@ -331,7 +331,7 @@ class Phase28HardlinkTests(unittest.TestCase):
         self.assertEqual(toolbar.status_text, "Cyberpunk 2077: Unmanaged files on game root")
         self.assertNotIn("source_missing", toolbar.status_text)
         self.assertNotIn("source_missing", toolbar.primary_tooltip)
-        self.assertTrue(toolbar.primary_tooltip.startswith("They are unresolved files"))
+        self.assertTrue(toolbar.primary_tooltip.startswith("There are unresolved files"))
 
 
 if __name__ == "__main__":

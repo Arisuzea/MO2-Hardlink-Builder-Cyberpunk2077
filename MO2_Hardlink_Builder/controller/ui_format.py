@@ -1902,7 +1902,7 @@ def build_toolbar_state(
         if baseline_warning:
             status_text = f"Cyberpunk 2077: Blocked · {baseline_warning}"
         tooltip = (
-            "They are unresolved files that do not belong to the clean baseline or the created hardlinks. "
+            "There are unresolved files that do not belong to the clean baseline or the created hardlinks. "
             "Reviewing and resolving them is necessary before restoring to a clean state."
         )
         return ToolbarState(
